@@ -1,9 +1,9 @@
 {
- "version": "2026.12.30-2",
- "news": "처음 설정 안내를 다듬었어요",
+ "version": "2026.12.30-3",
+ "news": "클로드 앱 메뉴 안내를 실제 이름에 맞췄어요",
  "files": {
-  "CLAUDE.md": "fe89fe0f3ab9ddbf095922b5cf6129bfa165837eecac5fd274c05d655ca14d50",
-  "시작하기.txt": "9e6bbe206d22a9cac3a24eaa9c4be194c80238ac2667b61823b6399ec99b3d51",
+  "CLAUDE.md": "1563838d48a42432b13c6986bde7b957efabd8249f5bcc82279a93359e1cd3e6",
+  "시작하기.txt": "6d72cf41ea21829c473824df5b76ef3d8a238b84798b9188fae4e72aae2b5c42",
   "tools/wow.py": "018dae5d909124fb8d5e8dcd6de7946a0a4f194556a97127c543a941dd48e342"
  }
 }
