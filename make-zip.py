@@ -9,7 +9,8 @@ wow.py에 필요한 것만 남긴다. 설치하지 않고 그 자리에서 실�
 import hashlib, io, os, sys, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FILES = {"guide.md": "CLAUDE.md", "시작하기.txt": "시작하기.txt", "tools/wow.py": "tools/wow.py", ".claude/settings.json": ".claude/settings.json"}
+FILES = {"guide.md": "CLAUDE.md", "시작하기.txt": "시작하기.txt", "tools/wow.py": "tools/wow.py",
+         "tools/view.html": "tools/view.html", "tools/help.md": "tools/help.md", ".claude/settings.json": ".claude/settings.json", ".claude/agents/deep.md": ".claude/agents/deep.md"}
 # 윈도우의 "압축 풀기"는 압축 파일 이름(wow-log)으로 폴더를 하나 더 만든다. 안쪽 이름이 같으면 어느 것을 열지 헷갈린다
 FOLDER = "와우로그분석"
 PYTHON = "https://api.nuget.org/v3-flatcontainer/python/3.13.17/python.3.13.17.nupkg"
@@ -50,6 +51,9 @@ def files():
     for src, dst in FILES.items():
         with open(os.path.join(HERE, src), encoding="utf-8") as f:
             text = f.read()
+        if src == "guide.md":      # 용어집(terms.md)은 지침 맨 아래에 붙여 넣는다
+            with open(os.path.join(HERE, "terms.md"), encoding="utf-8") as f:
+                text = text.rstrip() + "\n\n" + f.read()
         # 메모장이 글자와 줄바꿈을 제대로 읽게 한다
         yield dst, text.replace("\n", "\r\n").encode("utf-8-sig") if dst.endswith(".txt") else text.encode("utf-8")
 

@@ -1,9 +1,12 @@
 {
- "version": "2026.12.30-3",
- "news": "클로드 앱 메뉴 안내를 실제 이름에 맞췄어요",
+ "version": "2026.12.30-7",
+ "news": "네임드 공부(기술 시각, 공생기 분배)와 전투를 처음부터 끝까지 다시 보는 리플레이가 생겼어요",
  "files": {
-  "CLAUDE.md": "1563838d48a42432b13c6986bde7b957efabd8249f5bcc82279a93359e1cd3e6",
-  "시작하기.txt": "6d72cf41ea21829c473824df5b76ef3d8a238b84798b9188fae4e72aae2b5c42",
-  "tools/wow.py": "018dae5d909124fb8d5e8dcd6de7946a0a4f194556a97127c543a941dd48e342"
+  "CLAUDE.md": "6745b10ffa3f247b2ee20c0d6cc7d0c2c19ebad9fa517597cceb7aeede957a69",
+  "시작하기.txt": "7fa29c141c051475efd70f298c683a4b7c5949b2c0197b18efd3d65fb78a5962",
+  "tools/wow.py": "e26164417c8e57f7102eeb841b3333e9807adbd68862bebf263f3296b3c92ecf",
+  "tools/view.html": "c2c6ce6308fdccde19a266516bc77b529bacf5867b25962e22a4102f2336a098",
+  "tools/help.md": "5e9652c0a93452a923323e5f621349677a2bb7ff18f3f97faabbd7050eca3f77",
+  ".claude/agents/deep.md": "268ab81fb4642785ec88bc4f3901020776db5bfba8b41279b6b563407f737a74"
  }
 }
