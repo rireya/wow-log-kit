@@ -321,9 +321,11 @@ def ranks(query, variables):
 
 
 def report(code, fields, **v):
+    """로그 하나를 조회한다. 끝난 로그의 답은 저장해 두고 다시 쓴다.
+    WCL이 가끔 오류 없이 빈 로그(전투 0개)를 준다. 그대로 저장하면 계속 틀리므로, 전투 목록을 늘 함께 받아 비었으면 다시 묻고 저장하지 않는다."""
     kinds = {"f": "[Int]", "s": "Float", "e": "Float", "p": "Int"}
     head = "".join(f",${k}:{kinds[k]}" for k in v)
-    query, variables = "query($c:String!%s){reportData{report(code:$c){closed:endTime %s}}}" % (head, fields), {"c": code, **v}
+    query, variables = "query($c:String!%s){reportData{report(code:$c){closed:endTime seen:fights(killType:Encounters){id} %s}}}" % (head, fields), {"c": code, **v}
     path, r = kept(query, variables)
     live = path[:-3] + ".live.gz"
     if r is None and "f" in v:      # 전투를 지정한 조회는 새 전투가 붙어도 답이 같다
@@ -335,7 +337,11 @@ def report(code, fields, **v):
             pass
     if r is None:
         try:
-            r = wcl(query, variables)["reportData"]["report"]
+            for rest in (1, 2, 0):
+                r = wcl(query, variables)["reportData"]["report"]
+                if r is None or r["seen"] or not rest:
+                    break
+                time.sleep(rest)
         except Spent:
             r = stale(path)
             if r is None:
@@ -343,6 +349,10 @@ def report(code, fields, **v):
             return r
         if r is None:
             raise Stop(f"{code}: 로그를 볼 수 없음. 비공개이거나 지워진 로그일 수 있음")
+        if not r["seen"]:
+            for k, v in (r.get("masterData") or {}).items():
+                r["masterData"][k] = v or []
+            return r
         # 올리는 중인 로그는 전투가 더 붙으므로 따로 저장하고, 전투 목록은 한도가 막혔을 때만 다시 쓴다
         keep(path if time.time() - r["closed"] / 1000 > SETTLED else live, r)
     return r
@@ -451,6 +461,7 @@ def joined(code, name):
 
 
 _char = None      # --char로 고른 캐릭터
+_mine = set()     # 이번에 본 전투에 나온 내 캐릭터
 
 
 def raid_fights(fs):
@@ -539,7 +550,17 @@ def mine(p, name, must=True):
         raise Stop(f"{nth(p)}에서 {', '.join(names)} 캐릭터를 찾지 못함")
     if len(got) > 1:
         raise Stop(f"{', '.join(p['who'][i]['name'] for i in got)}: 내 캐릭터 이름이 둘 이상 나와 누구인지 알 수 없음. --char로 하나를 고르세요")
+    _mine.update({p["who"][got[0]]["name"]} & ({c["name"] for c in saved()} | {_char}))
     return got[0]
+
+
+def spoken(text):
+    """결과의 "나", "내"를 캐릭터 이름으로 바꾼다. 그대로 두면 클로드가 자기 이야기를 하는 것처럼 읽힌다."""
+    n = next(iter(_mine)) if len(_mine) == 1 else "내 캐릭터"
+    tail = (ord(n[-1]) - 0xAC00) % 28 if "가" <= n[-1] <= "힣" else 0      # 받침이 있으면 0이 아니다
+    for a, b in (("내가", "이" if tail else "가"), ("나는", "은" if tail else "는"), ("나를", "을" if tail else "를"), ("나와(?= (?:비교|같은|가장))", "과" if tail else "와"), ("내(?= (?!캐릭))", ""), ("나", "")):
+        text = re.sub(rf"(?<![가-힣A-Za-z0-9]){a}(?![가-힣A-Za-z0-9])", lambda _: n + b, text)
+    return text
 
 
 def title(p):
@@ -842,10 +863,12 @@ def cmd_start(a):
 
         def before(c, rs, new):
             """마지막 레이드 앞 일주일의 다른 레이드. 같은 공격대 로그만 보고, 시간이 겹치는 로그는 받지 않는다."""
-            out = []
+            out, night = [], [new]
+            for _ in rs:      # 여럿이 나눠 올린 그날 밤의 로그를 모두 마지막 레이드로 본다
+                night += [r for r in rs if r not in night and any(r["startTime"] < x["endTime"] and x["startTime"] < r["endTime"] for x in night)] if new else []
             for r in rs if new else []:
                 if (r["startTime"] < new["startTime"] and new["startTime"] - r["startTime"] < WEEK * 1000 and r["zone"] == new["zone"]
-                        and not any(r["startTime"] < x["endTime"] and x["startTime"] < r["endTime"] for x in [new] + out) and raid_in(r, c)):
+                        and not any(r["startTime"] < x["endTime"] and x["startTime"] < r["endTime"] for x in night + out) and raid_in(r, c)):
                     out.append(r)
             return out
         prior = list(t.map(before, cs, each, latest))
@@ -1093,14 +1116,26 @@ def cmd_me(a):
             break
         page += 1
     chars, done, odd = saved(), [], []
+    fresh = lambda c: bool(c and c["recentReports"]["data"]) and time.time() - c["recentReports"]["data"][0]["startTime"] / 1000 <= 60 * 86400
+
+    def look(slug, *names):
+        """그 서버의 캐릭터들. 공개 로그가 없는 이름은 없음(None)."""
+        got = wcl("query($s:String,$r:String,%s){characterData{%s}}" % (",".join(f"$n{i}:String" for i in range(len(names))),
+                  " ".join("c%d:character(name:$n%d,serverSlug:$s,serverRegion:$r){name classID server{name} recentReports(limit:1){data{startTime}}}" % (i, i) for i in range(len(names)))),
+                  {"s": slug, "r": region, **{f"n{i}": n for i, n in enumerate(names)}})["characterData"]
+        return [got[f"c{i}"] for i in range(len(names))]
     for name, server in zip(a.pairs[::2], a.pairs[1::2]):
         want = server.replace(" ", "").lower()
         slug = next((x["slug"] for x in rows if want in (x["name"].replace(" ", "").lower(), x["slug"].lower())), None)
         if not slug:
             print(f"등록 못 함: {server} 서버를 찾지 못함. 가능한 서버: " + ", ".join(x["name"] for x in rows[:40]))
             continue
-        c = wcl("query($n:String,$s:String,$r:String){characterData{character(name:$n,serverSlug:$s,serverRegion:$r){name classID server{name} recentReports(limit:1){data{startTime}}}}}",
-                {"n": name, "s": slug, "r": region})["characterData"]["character"]
+        c = look(slug, name)[0]
+        if not fresh(c) and "가" <= name[-1] <= "힣":      # "가나야 아즈샤라야"를 "가나"로 알아듣는 것처럼, 말끝을 이름과 헷갈렸을 수 있다
+            near = [x for x in look(slug, name + "야", name + "이", *([name[:-1]] if name[-1] in "야이" and len(name) > 2 else [])) if fresh(x)]
+            if len(near) == 1:
+                print(f"'{name}'은(는) 두 달 안의 공개 로그가 없고 '{near[0]['name']}'은(는) 있어 그쪽으로 등록함. 답에서 \"{near[0]['name']}({CLASSES.get(near[0]['classID'])})로 등록했어요\"라고 밝히고, 아니라고 하면 forget {near[0]['name']}으로 뺀 뒤 맞는 이름으로 me를 실행한다")
+                c = near[0]
         if not c:
             print(f"등록 못 함: {name}-{server} 캐릭터의 공개 로그가 Warcraft Logs에 없음")
             continue
@@ -1109,7 +1144,7 @@ def cmd_me(a):
         done.append(new)
         last = c["recentReports"]["data"]
         print(f"등록함: {called(new)}", f"· 가장 최근 로그 {day(last[0]['startTime'])}" if last else "· 공개 로그 없음")
-        if not last or time.time() - last[0]["startTime"] / 1000 > 60 * 86400:      # 이름을 틀리면 같은 서버의 다른 사람이 등록된다
+        if not fresh(c):      # 이름을 틀리면 같은 서버의 다른 사람이 등록된다
             odd.append(f"{new['name']}({new['class'] or '직업 모름'}, " + (f"마지막 로그 {day(last[0]['startTime'])[:10]})" if last else "공개 로그 없음)"))
     if not done:
         raise Stop("등록한 캐릭터가 없음")
@@ -1241,6 +1276,7 @@ def cmd_fights(a):
     if len(cs) > 1:
         print("이 로그의 내 캐릭터: " + (", ".join(f"{n} {len(x)}번({x[0]}~{x[-1]}번 전투)" for n, x in came.items() if x) or "없음"))
     me = set(me)
+    _mine.update(n for n, x in came.items() if x)
     print("번호 | 네임드와 트라이 | 길이 | 결과 | 첫 사망(시각, 직업, 기술) | 내 사망")
     total = collections.defaultdict(lambda: {"n": 0, "kill": 0, "best": 100, "len": [], "first": collections.Counter(), "mine": collections.Counter(), "early": 0, "in": 0, "cells": [], "id": 0})
     for f in fs:
@@ -1320,7 +1356,7 @@ def cmd_fights(a):
             print(proof(f"{tag}나: 먼저 죽은 3명에 든 것 {go(str(t['in']) + '트 중 ' + str(t['early']) + '트', f'{view}&type=deaths&source={min(me)}')}"))
     best = furthest([f for f in fs if me & set(f["friendlyPlayers"] or [])] or fs)
     mark = next(f"{x['n']}트" for b in nights for x in b["pulls"] if x["no"] == best["id"])
-    print(fact(f"화면은 {best['name']} {mark}(" + ("잡은 트라이" if best["kill"] else f"가장 멀리 간 트라이, {best['fightPercentage'] or 0:.0f}% 남음") + ")의 리플레이부터 나온다. 그 아래에서 다른 트라이를 고른다"))
+    print(fact(f"화면은 {best['name']} {mark}(" + ("잡은 트라이" if best["kill"] else f"가장 멀리 간 트라이, {best['fightPercentage'] or 0:.0f}% 남음") + ")의 리플레이부터 나온다. 다른 트라이는 화면 맨 위의 전투 목록에서 고른다"))
     for x in death(code, best["id"], cs, 12).split("\n"):
         if x[:1] == VIEW or x.startswith(LINE + "- 공대: 첫 사망"):
             print(x.replace("- 공대: ", f"- {best['name']} {mark}: "))
@@ -1393,6 +1429,7 @@ def cmd_week(a):
         return
     one = have[0]
     c, (pick, twice, keys) = cs[one], found[one]
+    _mine.add(c["name"])
     dead = collections.defaultdict(list)
     for code in dict.fromkeys(x[1] for x in pick):      # 내가 참가한 전투만 받는다. 로그 전체를 받으면 조회 점수가 몇 배 든다
         fs = [f for _, at, f, _ in pick if at == code]
@@ -1531,6 +1568,12 @@ def last_seconds(p, secs, end, full, url):
     return f"**{go(f'{nth(p)}, {clock(end * 1000)}에 죽기 직전', url)}**\n\n{table('시각', '체력', '크게 맞은 것')}\n" + "\n".join(rows)
 
 
+def gone(ds):
+    """사람마다 마지막으로 죽은 것만. 전투 부활로 살아난 사람을 두 번 세지 않는다."""
+    last = {x["targetID"]: n for n, x in enumerate(ds)}
+    return [x for n, x in enumerate(ds) if last[x["targetID"]] == n]
+
+
 def killed(p, x):
     return slain(x, p["names"], {i: a["name"] for i, a in p["actors"].items()})
 
@@ -1576,10 +1619,11 @@ def death(code, fight, name, sec):
     if ds:
         print("먼저 죽은 5명:", ", ".join(f"{clock(x['timestamp'] - t0)} {'나' if x['targetID'] == me else p['who'][x['targetID']]['role']} {killed(p, x)}({x.get('killingAbilityGameID')})" for x in ds[:5]))
         worst = collections.Counter(killed(p, x) for x in ds).most_common(4)
-        half = ds[math.ceil(len(p["who"]) / 2) - 1] if len(ds) >= len(p["who"]) / 2 else None
-        print(proof(f"공대: 첫 사망 {go(clock(ds[0]['timestamp'] - t0), link(p['code'], p['fight']) + '&type=deaths')} {side(p['who'][ds[0]['targetID']])}, {killed(p, ds[0])}" + (f" · {clock(half['timestamp'] - t0)}에 절반이 죽음" if half else f" · {len(ds)}명 죽음")),
+        end = gone(ds)
+        half = end[math.ceil(len(p["who"]) / 2) - 1] if len(end) >= len(p["who"]) / 2 else None
+        print(proof(f"공대: 첫 사망 {go(clock(ds[0]['timestamp'] - t0), link(p['code'], p['fight']) + '&type=deaths')} {side(p['who'][ds[0]['targetID']])}, {killed(p, ds[0])}" + (f" · {clock(half['timestamp'] - t0)}에 절반이 죽음" if half else f" · {len(end)}명 죽음")),
               *([proof("그다음 죽은 순서: " + ", ".join(f"{clock(x['timestamp'] - t0)} {'나' if x['targetID'] == me else side(p['who'][x['targetID']])} {killed(p, x)}" for x in ds[1:6]))] if len(ds) > 2 else []), sep="\n")
-        print(fact(title(p), f"  공대 첫 사망 {clock(ds[0]['timestamp'] - t0)} {side(p['who'][ds[0]['targetID']])}, {killed(p, ds[0])}({ds[0].get('killingAbilityGameID')}) · 죽은 사람 {len(ds)}명, 많이 죽은 기술 {', '.join(f'{n} {c}명' for n, c in worst)}"))
+        print(fact(title(p), f"  공대 첫 사망 {clock(ds[0]['timestamp'] - t0)} {side(p['who'][ds[0]['targetID']])}, {killed(p, ds[0])}({ds[0].get('killingAbilityGameID')}) · 죽은 사람 {len(end)}명{f'(부활했다가 다시 죽은 것까지 {len(ds)}번)' if len(ds) > len(end) else ''}, 많이 죽은 기술 {', '.join(f'{n} {c}번' for n, c in worst)}"))
     if not any(x["targetID"] == me for x in ds):
         no = "내 캐릭터가 없는 전투라 공대만 봄" if me is None else "나는 안 죽음"
         print("이 전투에 내 캐릭터가 없음" if me is None else "이 전투에서 내 사망 없음")
@@ -1790,7 +1834,7 @@ def measure(code, fight, who, until=None, p=None):
     if healer:
         over = sum(x.get("overheal", 0) for x in d["heal"]["data"].get("entries", []))
         out["오버힐 %"] = 100 * over / max(1, total("heal") + over)
-        out["공대 힐 중 내 비중 %"] = 100 * total("heal") / max(1, total("team"))
+        out["공대 힐 중 비중 %"] = 100 * total("heal") / max(1, total("team"))
         out["공대가 초당 받은 피해"] = total("hurt") / ms * 1000
         out["힐러 수"] = sum(w["role"] == "힐러" for w in p["who"].values())
     rate = lambda k: {x["guid"]: (x["name"], 100 * x["total"] / max(1, total(k))) for x in d[k]["data"].get("entries", []) if "guid" in x}
@@ -1858,7 +1902,8 @@ def cmd_compare(a):
     # 죽은 뒤에 일어나지 못했으면 죽기 전까지만 견준다. 섞으면 죽어서 못 쓴 것이 덜 쓴 것처럼 보인다
     died = [e["timestamp"] for e in events(p["code"], p["fight"], f"dataType:Deaths,targetID:{me}", f["startTime"], f["endTime"]) if e["type"] == "death" and e.get("targetID") == me]
     last = max((e["timestamp"] for e in events(p["code"], p["fight"], f"dataType:Casts,sourceID:{me}", f["startTime"], f["endTime"]) if e["type"] == "cast"), default=0)
-    fell = [clock(t - f["startTime"]) for t in died]
+    rose = ", ".join(clock(t - f["startTime"]) for t in died if last > t + 2000)      # 죽은 뒤에 다시 기술을 썼으면 살아난 것이다
+    late = f"{clock(died[-1] - f['startTime'])}에 죽었고 {(f['endTime'] - died[-1]) / 1000:.0f}초 뒤에 전투가 끝남. 남은 시간이 짧아 빼지 않고 셈" if died and last <= died[-1] + 2000 and f["endTime"] - died[-1] < 15000 else None
     died = died[-1] - f["startTime"] if died and last <= died[-1] + 2000 and f["endTime"] - died[-1] >= 15000 and died[-1] - f["startTime"] >= 60000 else None
     m = {**measure(p["code"], p["fight"], name, died, p=p), "full": length}
     if w["role"] == "힐러":      # 힐러가 많으면 한 사람 몫이 작아진다. 힐러 수가 같은 공대부터 고른다
@@ -1894,8 +1939,8 @@ def cmd_compare(a):
     print(f"나: {w['class']} {w['spec']} ({w['role']}) 템렙 {w['ilvl']}" + (f" · 같은 전문화에서 상위 {100 - pct:.0f}% ({pct:.0f}점)" if pct is not None else ""))
     print(f"비교: 같은 네임드를 잡은 같은 전문화 {len(refs)}명 (템렙 " + ", ".join(str(x.get("bracketData")) for x, _ in refs) + ")"
           + (" · 순위 상위 15~35%" if pct is not None else f" · 순위표 앞쪽이라 잘하는 사람들임. 모두 처음 {clock(died or length)}까지만 셈"))
-    if len(fell) > bool(died):
-        print(f"내 사망: {', '.join(fell[:-1] if died else fell)}에 죽었다가 살아나 계속 싸움. 그 직후에 비는 것은 죽어 있던 시간이므로 이유를 묻지 말고 이것으로 설명한다")
+    if rose:
+        print(f"내 사망: {rose}에 죽었다가 살아나 계속 싸움. 그 직후에 비는 것은 죽어 있던 시간이므로 이유를 묻지 말고 이것으로 설명한다")
     if died:
         print(f"💀 내가 {clock(died)}에 죽어 남은 {clock(length - died)} 동안 아무것도 못 했다. 아래 숫자는 나와 비교한 사람 모두 {clock(died)}까지만 센 것이라 죽은 것과 섞이지 않는다" + (". 점수에는 죽은 뒤도 들어 있다" if pct is not None else ""))
     R = [r for _, r in refs]
@@ -1922,17 +1967,18 @@ def cmd_compare(a):
         label.update({i: r["names"].get(i, "?") for i in r["casts"]})
         for k in ("buffs", "part"):
             label.update({i: n for i, (n, _) in r[k].items()})
+    label.update({i: m["names"][i] for i in label if i in m["names"]})      # 내가 안 쓴 기술도 우리 로그에 이름이 있으면 그것을 쓴다
     own = set(m["names"]) | set(m["buffs"]) | set(m["part"])
-    miss = [i for i in label if i not in own and i > 0 and not re.search("[가-힣]", label[i])][:80]
-    if miss:
-        got = ranks("{gameData{%s}}" % " ".join(f"a{i}:ability(id:{i}){{name}}" for i in sorted(miss)), None)["gameData"]
-        label.update({i: got[f"a{i}"]["name"] for i in miss if got.get(f"a{i}") and got[f"a{i}"].get("name")})
+    miss = sorted(i for i in label if i not in own and i > 0 and not re.search("[가-힣]", label[i]))
+    for n in range(0, len(miss), 80):
+        got = ranks("{gameData{%s}}" % " ".join(f"a{i}:ability(id:{i}){{name}}" for i in miss[n:n + 80]), None)["gameData"]
+        label.update({i: got[f"a{i}"]["name"] for i in miss[n:n + 80] if got.get(f"a{i}") and got[f"a{i}"].get("name")})
     auto = automatic([r["when"] for r in R + [m]])
     main, pct1 = "HPS" if w["role"] == "힐러" else "DPS", lambda v: f"{v:.1f}%"
     dead = [f"| 💀 {go('죽은 뒤 남은 시간', m['at'] + '&type=deaths')} | **{clock(length - died)}** | 0:00 | 전투의 {100 * (length - died) / length:.0f}% |"] if died else []
     base = [line(main, lambda r: r["sum"][main], man, view, always=True)]
     if w["role"] == "힐러":
-        k = "공대 힐 중 내 비중 %"
+        k = "공대 힐 중 비중 %"
         base.append(line(k[:-2], lambda r: r["sum"].get(k, 0), pct1, view, always=True))
         for k, show, v2 in (("공대가 초당 받은 피해", man, "&type=damage-taken"), ("힐러 수", lambda v: f"{v:g}명", view)):
             mid = statistics.median(r["sum"].get(k, 0) for r in R)
@@ -2029,7 +2075,8 @@ def cmd_compare(a):
             mid = statistics.median(r["refs"])
             return (r["me"] / mid if mid else 1 + r["me"]) if r["more"] else mid / r["me"] if r["me"] else 9
         rare = lambda r: "(분당)" in r["name"] and statistics.median(r["refs"]) < 1      # 한 전투에 몇 번 안 쓰는 기술은 한 번 차이로 크게 벌어진다
-        far = [_raw[x] for x in best if x in _raw and _raw[x]["far"] > 0 and not odd(x)]
+        near_ = lambda r: r["me"] > max(r["refs"]) and r["show"] != r["high"] if r["more"] else r["me"] < min(r["refs"]) and r["show"] != r["low"]      # 이미 누군가만큼 한 것은 목표로 삼을 값이 없다
+        far = [_raw[x] for x in best if x in _raw and _raw[x]["far"] > 0 and not odd(x) and near_(_raw[x])]
         return max(far, key=lambda r: ("보스와 떨어진" not in r["name"] and not r["name"].startswith(main), not rare(r), gap(r)), default=None)
 
     def tell(rows, best):
@@ -2039,7 +2086,7 @@ def cmd_compare(a):
             r = _raw.get(x)
             if not r:      # 💀, ⬜ 줄
                 c = [y.strip() for y in x.strip().strip("|").split("|")]
-                return f"{c[0]}: {'나 ' if '💀' not in c[0] else ''}{c[1]}" + (f", 보통 {c[2]}" if "💀" not in c[0] else f" ({c[3]})")
+                return f"{c[0]}: {'' if '💀' in c[0] else '나 ' if '템렙' in c[0] else '우리 '}{c[1]}" + (f", 보통 {c[2]}" if "💀" not in c[0] else f" ({c[3]})")
             mark = {2: "🟥", 1: "🟨"}.get(r["far"], "🟩")
             return f"{mark} {go(r['name'], r['url'])}: 나 **{r['show']}**, 보통 {go(r['usual'], r['near'])}" + (" · 특성이나 장비 차이일 수 있음" if odd(x) else "")
         lv = [x.get("bracketData") or 0 for x, _ in refs]
@@ -2050,12 +2097,12 @@ def cmd_compare(a):
         print(fact(f"{w['class']} {w['spec']}({side(w)})" + (f", 점수 {pct:.0f}점" if pct is not None else ""),
                    rest and "그 밖에: " + ", ".join(f"{r['name']} 나 {r['show']}/보통 {r['usual']}" for r in rest[:6]),
                    died and f"내가 {clock(died)}에 죽어, 모든 값은 그때까지만 센 것. 죽은 것과 덜 쓴 것을 나눠 말할 것",
-                   len(fell) > bool(died) and f"{', '.join(fell[:-1] if died else fell)}에 죽었다가 살아남. 그 직후에 빈 것은 죽어 있던 시간",
+                   rose and f"{rose}에 죽었다가 살아남. 그 직후에 빈 것은 죽어 있던 시간", late,
                    top and f"가장 먼저 볼 것: {top['name']}. 화면 제목도 이것이므로 결론에 넣고, 🎯 줄은 이대로 붙인다: 🎯 **다음 목표:** {f['name']}에서 {top['name']} {top['show']} → **{top['high'] if top['more'] else top['low']}** (비교한 사람 중 나와 가장 가까운 값)",
                    w["talents"] and diff and 0 not in diff and "특성이 비교한 사람 모두와 다름. 특성 때문에 달라질 값은 고칠 점으로 단정하지 말 것",
                    (m["aug"] or aug) and bool(m["aug"]) != (aug > len(refs) / 2) and "증강 기원사가 있고 없는 것이 달라 DPS 차이의 일부는 그 때문일 수 있음",
                    w["role"] == "탱커" and "탱커 점수는 딜만 본 것. 낮다고 탱킹을 못한 것이 아님",
-                   w["role"] == "힐러" and "힐러의 힐량은 공대가 맞은 만큼만 나옴. ⬜ 조건을 먼저 말하고, 내 비중이 보통과 비슷하면 낮지 않다고 말할 것",
+                   w["role"] == "힐러" and "힐러의 힐량은 공대가 맞은 만큼만 나옴. ⬜ 조건을 먼저 말하고, 공대 힐 중 비중이 보통과 비슷하면 낮지 않다고 말할 것",
                    any("보스와 떨어진" in x for x in rows) and "보스와 떨어진 시간은 평타가 5초 넘게 끊긴 시간. 까닭은 로그에 없으니 기믹이나 이동이었는지 물을 것",
                    any("캔슬한 캐스팅" in x for x in rows) and "캔슬한 캐스팅은 시작하고 끝내지 못한 시전. 이동이나 기믹 때문일 수 있음"))
     if getattr(a, "week", None):      # 종합 분석은 역할마다 볼 것을 정해 두었다
@@ -2972,7 +3019,7 @@ def main():
         """받아 적은 결과를 간단하게, 또는 --more면 전체를 보여준다."""
         text = buf.getvalue()
         if text.strip():
-            print(brief(text, getattr(a, "more", False)))
+            print(spoken(brief(text, getattr(a, "more", False))))
         buf.truncate(0)
         buf.seek(0)
     try:

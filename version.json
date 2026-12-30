@@ -1,11 +1,11 @@
 {
- "version": "2026.12.30-12",
- "news": "이름 보기를 끄면 리플레이에서도 공대원 이름 대신 직업으로 나옵니다",
+ "version": "2026.12.30-13",
+ "news": "빈 로그 때문에 계속 멈추던 오류를 고치고, 죽은 사람 수와 다음 목표를 더 정확하게 보여줌",
  "files": {
-  "CLAUDE.md": "5921b35edc4c5a30ba3c95d68212d13b96397d936b08ef5971ed882345679365",
+  "CLAUDE.md": "04319662829634bc52f2cd709cf681c1d14262a3b8c86ad648ff455499bb88e2",
   "시작하기.txt": "42a11a2e4da454b1563ecbc582de1811ad375e61d6a45af091d4aa30422e6025",
-  "tools/wow.py": "3405905e22935a70471b9a1c755fb89bd966682f20bacee39e58d7861597280a",
-  "tools/view.html": "6f781cc36ee6747cb9f5a5290f9053f46b2b4ba4c32de238121fe83117f450ee",
+  "tools/wow.py": "9d312567dc68e1a9684a23b212aa0637a617bd17acfd154d75d43e595d28caa7",
+  "tools/view.html": "7dd083ee8b811005e94d00fc1f6450ecc20ae0f0412956e863d60bc40ba867e2",
   "tools/help.md": "5e9652c0a93452a923323e5f621349677a2bb7ff18f3f97faabbd7050eca3f77",
   ".claude/agents/deep.md": "c07cbba44dc8b8f387137b6f377739bd1efd57a68d03199a35b94ec8f33602f2"
  }

@@ -149,6 +149,8 @@ const CLASS = { DeathKnight: ['#c41e3a', '#fff'], DemonHunter: ['#a330c9', '#fff
 const hue = (name) => CLASS[(D.cls || {})[name]] || ['#98a1b5'], tag = (name, ...kids) => { const [c, t] = hue(name), x = el('span', 'tag', ...(kids.length ? kids : [name])); x.style.setProperty('--c', c); if (t) x.style.setProperty('--t', t); return x }
 /** 내 캐릭터의 이름. 화면에서 "나"라고 쓰지 않고 이 이름을 쓴다. josa는 받침에 맞는 조사를 붙인다 */
 let ME = D.me || '내 캐릭터'; const josa = (w, a, b) => { const c = w.charCodeAt(w.length - 1) - 0xac00; return w + (c >= 0 && c < 11172 && c % 28 ? a : b) }
+/** 사람마다 마지막으로 죽은 것만. 전투 부활로 살아난 사람을 두 번 세지 않는다. k = 사람을 적은 칸 */
+const gone_ = (X, k) => X.filter((x, i) => !X.slice(i + 1).some((y) => y[k] === x[k]))
 /** 리플레이에 나온 사람의 이름표. 이름 보기를 켜기 전에는 이름 대신 직업(같은 직업이 여럿이면 번호까지)을 쓴다 */
 const nick = (u) => (u.me || u.foe || names ? u.name : u.as || u.job), nametag = (u) => (u.me ? tag(u.name) : tag(u.name, el('span', 'job', u.as || u.job), el('span', 'nm', u.name)))
 const who = (job, name, me) => (me ? tag(name || ME) : name ? el('span', '', el('span', 'job', job), el('span', 'nm', tag(name))) : job)
@@ -191,12 +193,12 @@ function evening(d, view, now, inside) {
   const note = el('div', 'picked'), cells = new Map()
   /** 고른 트라이의 숫자 몇 개와, 리플레이를 여는 단추나 채팅에 붙일 말. 누른 칸 바로 아래 줄에 끼워 넣는다 */
   function tell(b, p) {
-    const x = p.deaths[0], m = mineOf(p), half = p.deaths[Math.ceil(p.people / 2) - 1], one = b.pulls.length === 1 && p.kill, ask = `${day} ${b.name}${one ? '' : ` ${p.n}트`} 리플레이 보여줘`, copy = el('button', '', '복사'), said = el('b', '', ask), open = el('button', 'main play_', '▶ 리플레이 열기'); open.onclick = () => turn(p.no, view)
+    const x = p.deaths[0], m = mineOf(p), end = gone_(p.deaths, 4), half = end[Math.ceil(p.people / 2) - 1], one = b.pulls.length === 1 && p.kill, ask = `${day} ${b.name}${one ? '' : ` ${p.n}트`} 리플레이 보여줘`, copy = el('button', '', '복사'), said = el('b', '', ask), open = el('button', 'main play_', '▶ 리플레이 열기'); open.onclick = () => turn(p.no, view)
     copy.onclick = async () => { await copied(ask, said); copy.textContent = '복사했어요'; setTimeout(() => (copy.textContent = '복사'), 2000) }
     const stat = (name, v, more) => el('div', '', el('small', '', name), el('b', '', v), more && el('span', '', more))
     const same = picked === p; picked = same ? null : p; cells.forEach((n, q) => n.setAttribute('aria-pressed', q === picked)); if (b !== boss) { boss = b; draw() } if (same) return note.remove()
     note.replaceChildren(el('h3', '', `${short(b)} ${one ? '킬' : `${p.n}트`}`, el('small', '', `${p.clock} 시작${p === topOf(b) && b.pulls.length > 1 && !p.kill ? ' · 가장 멀리 감' : ''}`)),
-      el('div', 'stats', stat('결과', p.kill ? '킬' : `${p.left}% 남음`), stat('전투 길이', mmss(p.len)), stat('첫 사망', x ? mmss(x[0]) : '없음', x?.[1]), stat(half ? '절반이 죽은 때' : '죽은 사람', half ? mmss(half[0]) : `${p.deaths.length}명`), d.source != null && stat(`${ME} 사망`, m < 0 ? '안 죽음' : mmss(p.deaths[m][0]), m < 0 ? '' : `${m + 1}번째, ${p.deaths[m][1]}`)),
+      el('div', 'stats', stat('결과', p.kill ? '킬' : `${p.left}% 남음`), stat('전투 길이', mmss(p.len)), stat('첫 사망', x ? mmss(x[0]) : '없음', x?.[1]), stat(half ? '절반이 죽은 때' : '죽은 사람', half ? mmss(half[0]) : `${end.length}명`), d.source != null && stat(`${ME} 사망`, m < 0 ? '안 죽음' : mmss(p.deaths[m][0]), m < 0 ? '' : `${m + 1}번째, ${p.deaths[m][1]}`)),
       el('div', 'ask', p.no === now ? el('span', '', '지금 보고 있는 전투입니다') : has(p.no) ? open : el('div', 'chat', el('span', '', '리플레이로 보려면 클로드에게 이렇게 말하세요'), el('div', '', said, copy)), link(`${d.log}?fight=${p.no}&type=deaths`, '로그에서 보기')))
     const all = [...cells.get(p).parentNode.children].filter((n) => n !== note), top = cells.get(p).offsetTop; all.filter((n) => n.offsetTop === top).at(-1).after(note); note.scrollIntoView({ block: 'nearest' })
   }
@@ -259,19 +261,21 @@ function fight(d) {
     folds(us.rows.length && fold('우리 공대', '딜 타겟, 힐 타겟, 죽은 순서와 기술', () => folds(...us.rows)), me?.rows.length && fold(ME, '죽기 직전 체력, 맞은 기술, 쓴 기술', () => folds(...me.rows)), day_), pick_, el('footer', '', '마지막에 맞은 기술이고, 죽은 이유라는 뜻은 아닙니다. 체력은 기록된 순간만 나옵니다.'))
 }
 function raidOf(d) {
-  const X = d.deaths, f = X[0], n = X.length, half = X[Math.ceil(d.people / 2) - 1], near = (x, a = 15, b = 5) => `${d.log}&type=deaths${cut(d.s, x[0] - a, Math.min(d.len, x[0] + b))}`
+  const X = d.deaths, end = gone_(X, 5), f = X[0], n = end.length, half = end[Math.ceil(d.people / 2) - 1],
+    /** [시각, 늘거나 준 사람 수]. 리플레이가 있으면 전투 부활로 살아난 때도 안다 */
+    steps = (d.replay ? d.replay.units.flatMap((u) => u.falls.flatMap((t) => { const back = u.pts.find((p) => p[0] > t + 3); return [[t, -1], ...(back ? [[back[0], 1]] : [])] })) : end.map((x) => [x[0], -1])).sort((a, b) => a[0] - b[0]), near = (x, a = 15, b = 5) => `${d.log}&type=deaths${cut(d.s, x[0] - a, Math.min(d.len, x[0] + b))}`
   const pic = chart((W) => { const H = 180, R = 34, w = W - R, T = (t) => (w * t) / d.len, Y = (v) => H - 10 - (v / d.people) * (H - 40), g = s('svg', { viewBox: `0 0 ${W} ${H + 24}`, height: H + 24, role: 'img', 'aria-label': '살아 있는 사람 수' })
-    g.append(s('rect', { x: 0, y: 0, width: w, height: H, rx: 10, fill: 'var(--plot)' })); let p = `M0,${Y(d.people)}`, left = d.people; X.forEach((x) => { p += `H${T(x[0])}`; left = Math.max(0, left - 1); p += `V${Y(left)}` }); p += `H${w}`
+    g.append(s('rect', { x: 0, y: 0, width: w, height: H, rx: 10, fill: 'var(--plot)' })); let p = `M0,${Y(d.people)}`, left = d.people; steps.forEach(([t, v]) => { p += `H${T(t)}`; left += v; p += `V${Y(left)}` }); p += `H${w}`
     g.append(s('path', { d: `${p}V${H}H0Z`, fill: 'var(--us)', opacity: .16 }), s('path', { d: p, fill: 'none', stroke: 'var(--us)', 'stroke-width': 2.5, 'stroke-linejoin': 'round' }), s('text', { x: w + 6, y: Y(d.people) + 4 }, `${d.people}명`), s('text', { x: w + 6, y: Y(left) + 4 }, `${left}명`))
     if (f) { const x = T(f[0]), right = x > w - 150; g.append(s('circle', { cx: x, cy: Y(d.people), r: 6, fill: 'var(--us)', stroke: 'var(--plot)', 'stroke-width': 2 }), s('text', { x: x + (right ? -10 : 0), y: Y(d.people) - 12, 'text-anchor': right ? 'end' : 'middle', class: 'v halo' }, `첫 사망 ${mmss(f[0])}`)) }
     const gap = d.len > 420 ? 120 : 60; for (let t = 0; t < d.len; t += gap) g.append(s('text', { x: T(t), y: H + 18, 'text-anchor': t ? 'middle' : 'start' }, mmss(t)))
-    return hint(g, (e) => { const t = clamp(((e.clientX - g.getBoundingClientRect().left) / w) * d.len, 0, d.len), gone = X.filter((x) => x[0] <= t); return [`${mmss(t)} · ${d.people - gone.length}명 생존`, ...gone.slice(-3).map((x) => `${mmss(x[0])} ${x[2] ? ME : x[4]} ${x[1]}`)] }) })
+    return hint(g, (e) => { const t = clamp(((e.clientX - g.getBoundingClientRect().left) / w) * d.len, 0, d.len), gone = X.filter((x) => x[0] <= t); return [`${mmss(t)} · ${steps.reduce((v, x) => v + (x[0] <= t ? x[1] : 0), d.people)}명 생존`, ...gone.slice(-3).map((x) => `${mmss(x[0])} ${x[2] ? ME : x[4]} ${x[1]}`)] }) })
   const row = (x, i) => el('div', `who${x[2] ? ' me' : ''}`, el('span', '', `${i + 1}번째`), el('b', '', who(x[4], x[5], x[2])), el('div', '', x[1]), link(near(x), mmss(x[0]))), by = tally(X.map((x) => x[1])), id = Object.fromEntries(X.map((x) => [x[1], x[3]]))
   return { title: f ? [B(mmss(f[0])), '에 첫 사망, ', d.result === '킬' ? [B(`${n}명`), ' 죽고 잡았습니다'] : half ? [B(mmss(half[0])), '에 절반이 죽었습니다'] : [B(`${n}명`), ' 죽었습니다']].flat() : '아무도 죽지 않았습니다', pic,
     now: f && el('div', '', el('div', '', B('첫 사망'), ` ${mmss(f[0])}`, el('br'), who(f[4], f[5], f[2]), ` · ${f[1]}`), link(near(f), '로그에서 보기', 'go main')),
     rows: !f ? [] : [d.aim?.dps.length && fold('딜러는 어느 적을 쳤나', aimed(d.aim, f[0]), () => dealt(d.aim, d, f[0])), d.aim?.heal.length && fold('힐러는 누구를 살렸나', savedBy(d.aim), () => healed(d.aim, d)),
       d.replay && fold('살아 있는 사람 수', half ? `${mmss(half[0])}에 절반` : `${n}명 죽음`, () => pic), fold('누가 먼저 죽었나', X.slice(0, 3).map((x) => `${mmss(x[0])} ${x[2] ? ME : x[4]}`).join(' · '), () => [el('div', 'hdr', small('시각을 누르면 그 순간이 로그에서 열립니다.')), ...X.slice(0, 5).map(row)]),
-      fold(n > 4 ? '모두 무엇에 죽었나' : '무엇에 죽었나', by.slice(0, 2).map(([a, c]) => `${a} ${c}명`).join(' · '), () => [...bars(by.slice(0, 6), (a) => id[a] && `${d.log}&type=damage-taken&ability=${id[a]}`, '명', [f[1]]), small('이미 터진 뒤에 함께 죽은 사람도 섞여 있으니, 색이 있는 첫 사망 기술부터 보세요. 기술을 누르면 이 전투에서 누가 얼마나 맞았는지 로그에서 봅니다.')])].filter(Boolean) }
+      fold(n > 4 ? '모두 무엇에 죽었나' : '무엇에 죽었나', by.slice(0, 2).map(([a, c]) => `${a} ${c}번`).join(' · '), () => [...bars(by.slice(0, 6), (a) => id[a] && `${d.log}&type=damage-taken&ability=${id[a]}`, '번', [f[1]]), small('이미 터진 뒤에 함께 죽은 사람도 섞여 있으니, 색이 있는 첫 사망 기술부터 보세요. 기술을 누르면 이 전투에서 누가 얼마나 맞았는지 로그에서 봅니다.')])].filter(Boolean) }
 }
 /** 15초마다 딜러가 고른 적. A = wow.py targets가 만든 자료. 칸의 숫자가 딜러 수 */
 const stepAt = (A, t) => clamp(Math.floor(Math.max(0, t - 5) / A.step), 0, A.dps[0][3].length - 1)      // 죽기 5초 전이 든 칸
