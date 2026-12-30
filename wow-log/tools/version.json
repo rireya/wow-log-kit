@@ -1,11 +1,11 @@
 {
- "version": "2026.12.30-11",
- "news": "화면이 안 열리면 브라우저로 띄울 수 있고, 리플레이에서 멈춘 순간을 바로 물어볼 수 있습니다",
+ "version": "2026.12.30-12",
+ "news": "이름 보기를 끄면 리플레이에서도 공대원 이름 대신 직업으로 나옵니다",
  "files": {
-  "CLAUDE.md": "1bf6018524e7c693bd00e3311fdf333c80c36f387cce56b697d58064df255b48",
-  "시작하기.txt": "f82c755d67bfa52416de44b5bc064a4e566b243b0e6ff26462ed62d69aaa7850",
-  "tools/wow.py": "b4de5f3d0881728d38c669f7c9baf15f511a6b11f32bf79f07fb7d1e572796f3",
-  "tools/view.html": "da34a868b427a6e0b6f3f127d3447296c61957b9e24f06cdd20baab787700454",
+  "CLAUDE.md": "5921b35edc4c5a30ba3c95d68212d13b96397d936b08ef5971ed882345679365",
+  "시작하기.txt": "42a11a2e4da454b1563ecbc582de1811ad375e61d6a45af091d4aa30422e6025",
+  "tools/wow.py": "3405905e22935a70471b9a1c755fb89bd966682f20bacee39e58d7861597280a",
+  "tools/view.html": "6f781cc36ee6747cb9f5a5290f9053f46b2b4ba4c32de238121fe83117f450ee",
   "tools/help.md": "5e9652c0a93452a923323e5f621349677a2bb7ff18f3f97faabbd7050eca3f77",
   ".claude/agents/deep.md": "c07cbba44dc8b8f387137b6f377739bd1efd57a68d03199a35b94ec8f33602f2"
  }

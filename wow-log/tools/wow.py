@@ -669,6 +669,15 @@ def read_page(path):
     return d
 
 
+def nicked(units, cls):
+    """이름을 가렸을 때 부르는 말("도적 2")을 리플레이의 사람마다 붙인다. 같은 직업이 여럿이면 이름 순서로 번호를 매겨, 트라이가 바뀌어도 같은 사람은 같은 번호다."""
+    kind = {u["name"]: CLASS_KR.get(cls.get(u["name"]), u["job"]) for u in units if not u["me"]}
+    for u in units:
+        if not u["me"]:
+            same = [n for n, k in sorted(kind.items()) if k == kind[u["name"]]]
+            u["as"] = kind[u["name"]] + (f" {same.index(u['name']) + 1}" if len(same) > 1 else "")
+
+
 def bundle(code):
     """이 로그로 만든 리플레이들을 서로의 화면에 담아, 한 화면 안에서 바꿔 볼 수 있게 한다.
     클로드 앱은 화면 파일을 하나씩 따로 띄우므로 옆 파일로 가는 링크는 끊긴다. 최근 것부터 PACKED개까지, 파일이 PAGE_KB를 넘지 않게 담는다."""
@@ -677,6 +686,7 @@ def bundle(code):
         for path in sorted(glob.glob(os.path.join(MY, "view", f"{code}-*-전투.html")), key=os.path.getmtime, reverse=True)[:PACKED + 1]:
             d = read_page(path)
             if d.get("replay") and d.get("day"):
+                nicked(d["replay"]["units"], d.get("cls") or {})      # 예전 도구로 만든 것에는 없다
                 pages.append((path, os.stat(path), d))
         with open(os.path.join(ROOT, "tools", "view.html"), encoding="utf-8") as f:
             page = f.read()
@@ -2463,6 +2473,7 @@ def moves(p, ds, me, mid, aim, casts):
         units.append({"role": part[side(p["who"][i])], "job": side(p["who"][i]), "name": p["who"][i]["name"], "me": i == me, "aim": aimed(i), "pts": r, "falls": [sec(x) for x in ds if x["targetID"] == i],
                       "hits": [[k / 2, call(a), round(100 * v / full[i])] for (k, a), v in sorted(hits[i].items()) if full[i] and v >= .04 * full[i]],
                       "cast": [[round((t - t0) / 1000, 1), call(a)] for t, a in sorted(runs[i]) if a not in auto[i]], "pile": [x for x in piles[i] if x[1] in many]})
+    nicked(units, {w["name"]: w["class"] for w in p["who"].values()})
     return {"from": 0, "to": (f["endTime"] - t0) / 1000, "at": mid / 1000, "box": box, "foes": foe, "names": list(names), "units": units,
             "map": ground(maps[0]["id"], [round(v / 50) * 50 for v in (box[0] - wide, box[1] + wide, box[2] - 100, box[3] + 100)]) if maps else None}
 
@@ -2794,7 +2805,7 @@ def cmd_study(a):
 
 
 def moment(got, mid, say):
-    """리플레이를 멈춘 그 순간을 글로 돌려준다. say는 볼 사람이나 적의 이름이고, 없으면 공대 전체다. got은 moves가 만든 자료."""
+    """리플레이를 멈춘 그 순간을 글로 돌려준다. say는 볼 사람이나 적의 이름(이름을 가린 화면에서는 "도적 2" 같은 직업)이고, 없으면 공대 전체다. got은 moves가 만든 자료."""
     now, units, foes, nm = mid / 1000, got["units"], got["foes"], got["names"]
     last = lambda pts, t: next((x for x in reversed(pts) if x[0] <= t), None)
     dead = lambda u, t: any(f <= t and not any(f + 3 < x[0] <= t for x in u["pts"]) for f in u["falls"])
@@ -2812,7 +2823,9 @@ def moment(got, mid, say):
             if now - 10 <= t <= now + 3 and (n > 1 or nm[i] != "평타"):
                 blows[a["name"], nm[i]].append((t, n, on))
     out.append("적이 맞힌 기술(10초 전~3초 뒤, 한 명만 맞은 평타는 뺌): " + ("; ".join(f"{k[1]}({k[0]}) " + ", ".join(f"{at(t)} {f'{n}명' if n > 1 else who(units[on])}" for t, n, on in v[:4]) + (f" 등 {len(v)}번" if len(v) > 4 else "") for k, v in sorted(blows.items(), key=lambda x: -max(y[1] for y in x[1]))[:8]) or "없음"))
-    u, a = next((u for u in units if u["name"] == say), None), next((a for a in up_ if a["name"] == say), None)
+    called_ = lambda u: u["name"] if u["me"] or u["name"] == say else u.get("as", u["job"])      # 이름으로 물었을 때만 이름으로 답한다
+    bare = lambda s: re.sub(r"^(탱커|힐러|근딜|원딜)(?=.)", "", (s or "").replace(" ", ""))
+    u, a = next((u for u in units if u["name"] == say), None) or next((u for u in units if say and bare(say) == bare(u.get("as"))), None), next((a for a in up_ if a["name"] == say), None)
     if say and not u and not a:
         raise Stop(f"{at(now)}에 {say}은(는) 이 전투에 없음. 나와 있는 적: " + (", ".join(sorted({x['name'] for x in up_})) or "없음"))
     if u:
@@ -2821,13 +2834,13 @@ def moment(got, mid, say):
         for t, i, c in u["pile"]:
             if t <= now:
                 piles[i] = c
-        out.append(f"== {u['name']} ({u['job']}) 기준")
+        out.append(f"== {called_(u)} ({u['job']}) 기준")
         out.append("이미 죽어 있음" if dead(u, now) else (f"체력 {p[3]}%" if p else "체력 기록 없음") + (f", 앞 10초 동안 {min(near)}~{max(near)}%" if near else "") + ". 중첩: " + (", ".join(f"{nm[i]} {c}중첩" for i, c in piles.items() if c > 1) or "없음"))
         seen = [x for x in u["hits"] if now - 10 <= x[0] <= now + 3]
         out.append("맞은 기술(최대 체력의 %, 흡수한 것도 넣음. 4%보다 약한 것은 뺌): " + (", ".join(f"{at(t)} {nm[i]} {v}%" for t, i, v in seen) or "없음"))
         out.append("쓴 기술: " + (", ".join(f"{at(t)} {nm[i]}" for t, i in u["cast"] if now - 10 <= t <= now + 3) or "없음"))
         to = aim(u)
-        name = (units[to[1]]["name"] if u["job"] == "힐러" and to[1] >= 0 else to[2] if len(to) > 2 else None) if to else None
+        name = (called_(units[to[1]]) if u["job"] == "힐러" and to[1] >= 0 else to[2] if len(to) > 2 else None) if to else None
         by = [x["name"] for x in up_ if (lambda s: s and units[s[3]] is u and now - s[0] < (8 if x["boss"] else 4))(next((s for s in reversed(x.get("did", [])) if s[0] <= now and nm[s[1]] == "평타" and s[2] == 1), None))]
         heals = sum(1 for x in alive if x["job"] == "힐러" and aim(x) and aim(x)[1] == units.index(u))
         far = lambda b: round(((p[1] - b[1]) ** 2 + (p[2] - b[2]) ** 2) ** .5 / 10)
