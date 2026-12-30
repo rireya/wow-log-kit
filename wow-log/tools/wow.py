@@ -363,6 +363,12 @@ def code_of(text):
     return m[1]
 
 
+def slain(x, names, actors):
+    """죽인 기술. 평타면 누가 때렸는지 붙인다. 쫄에게 맞아 죽은 것과 보스에게 맞아 죽은 것은 다른 문제다."""
+    i, foe = x.get("killingAbilityGameID"), actors.get(x.get("killerID"))
+    return f"{foe} 평타" if i == 1 and foe else names.get(i, "알 수 없음") if i else "맞은 기록 없음(낙사일 수 있음)"
+
+
 def clock(ms):
     s = max(0, ms) / 1000
     return f"{int(s // 60)}:{int(s % 60):02d}"
@@ -1055,6 +1061,7 @@ def cmd_me(a):
     if not done:
         raise Stop("등록한 캐릭터가 없음")
     keep_chars(chars)
+    a.renewed = True      # 새 버전은 방금 start가 확인했다
     cmd_start(a)
 
 
@@ -1092,7 +1099,7 @@ def cmd_recent(a):
 
 def whole(code, mynames):
     """로그 하나의 모든 네임드 전투와 사망."""
-    r = report(code, """title startTime masterData{actors(type:"Player"){id name subType} abilities{gameID name}}
+    r = report(code, """title startTime masterData{actors(type:"Player"){id name subType} foes:actors(type:"NPC"){id name} abilities{gameID name}}
       fights(killType:Encounters){id encounterID name difficulty kill fightPercentage startTime endTime friendlyPlayers}""")
     fs = raid_fights(r["fights"])
     if not fs:
@@ -1100,13 +1107,14 @@ def whole(code, mynames):
     names = {**{x["gameID"]: x["name"] for x in r["masterData"]["abilities"]}, 1: "평타"}
     cls = {x["id"]: x["subType"] for x in r["masterData"]["actors"]}
     me = {x["id"]: x["name"] for x in r["masterData"]["actors"] if x["name"] in mynames}
+    foes = {x["id"]: x["name"] for x in r["masterData"]["foes"]}
     dead, start = collections.defaultdict(list), fs[0]["startTime"]
     while start is not None:
         e = report(code, "events(fightIDs:$f,dataType:Deaths,startTime:$s,endTime:$e,limit:10000){data nextPageTimestamp}",
                    f=[f["id"] for f in fs], s=start, e=fs[-1]["endTime"])["events"]
         for x in e["data"]:
             if x.get("targetID") in cls and x["type"] == "death":
-                dead[x["fight"]].append(x)
+                dead[x["fight"]].append({**x, "skill": slain(x, names, foes)})
         start = e["nextPageTimestamp"]
     for k in dead:
         dead[k].sort(key=lambda x: x["timestamp"])
@@ -1122,6 +1130,8 @@ def focus(pulls):
     inside = lambda a: [p for p in first if a <= p["deaths"][0][0] < a + span]
     at = max(range(0, int(longest) + 1, step), key=lambda a: len(inside(a)))
     out = {"step": step, "from": at, "to": at + span, "n": len(inside(at)), "skills": collections.Counter(p["deaths"][0][1] for p in inside(at)).most_common(3)}
+    before = [p for p in first if p["deaths"][0][0] < at]
+    out["before"] = [len(before), collections.Counter(p["deaths"][0][1] for p in before).most_common(3)]
     left = lambda ps: round(statistics.median(p["left"] for p in ps))
     over = [p for p in pulls if p["len"] >= at + span and not (p["deaths"] and p["deaths"][0][0] < at + span)]
     under = [p for p in pulls if p not in over]
@@ -1141,7 +1151,7 @@ def evening(code, cs):
         k = f["name"], f["difficulty"]
         b = bosses.setdefault(k, {"name": f"{k[0]} {LEVEL.get(k[1], k[1])}", "all": f"{link(code, 'last').split('?')[0]}?boss={f['encounterID']}&difficulty={k[1]}", "pulls": []})
         b["pulls"].append({"no": f["id"], "n": len(b["pulls"]) + 1, "clock": day(f["startTime"] + r["startTime"])[11:], "s": f["startTime"], "people": len(f["friendlyPlayers"] or []), "len": round((f["endTime"] - f["startTime"]) / 1000, 1), "kill": bool(f["kill"]), "left": 0 if f["kill"] else round(f["fightPercentage"] or 0),
-                           "deaths": [[round((x["timestamp"] - f["startTime"]) / 1000, 1), names.get(x.get("killingAbilityGameID"), "알 수 없음"), x["targetID"] in me, x.get("killingAbilityGameID"), x["targetID"]] for x in dead[f["id"]] if x["timestamp"] - f["startTime"] >= 1000]})
+                           "deaths": [[(x["timestamp"] - f["startTime"]) // 100 / 10, x["skill"], x["targetID"] in me, x.get("killingAbilityGameID"), x["targetID"]] for x in dead[f["id"]] if x["timestamp"] - f["startTime"] >= 1000]})
     for b in bosses.values():
         b["focus"] = focus(b["pulls"])
     here = [n for i, n in me.items() if any(i in (f["friendlyPlayers"] or []) for f in fs)]
@@ -1153,7 +1163,7 @@ def evening(code, cs):
 def cmd_fights(a):
     code, cs = code_of(a.code), [c["name"] for c in characters(a.char)]
     r, fs, names, cls, me, dead = whole(code, cs)
-    by = lambda x: f"{names.get(x.get('killingAbilityGameID'), '알 수 없음')}({x.get('killingAbilityGameID', '-')})"
+    by = lambda x: f"{x['skill']}({x.get('killingAbilityGameID', '-')})"
     print(f"{r['title']} · {day(r['startTime'])} · 전투 {len(fs)}번")
     came = collections.OrderedDict((n, [f["id"] for f in fs if i in (f["friendlyPlayers"] or [])]) for i, n in me.items())
     if len(cs) > 1:
@@ -1213,7 +1223,7 @@ def cmd_fights(a):
     of = {n: i for i, n in names.items()}
     for x in fs:      # 이름이 같은 기술이 여럿이면 실제로 첫 사망을 만든 번호로 잇는다
         if dead[x["id"]]:
-            of[names.get(dead[x["id"]][0].get("killingAbilityGameID"))] = dead[x["id"]][0].get("killingAbilityGameID")
+            of[dead[x["id"]][0]["skill"]] = dead[x["id"]][0].get("killingAbilityGameID")
     print(fact(f"{day(r['startTime'])} · 네임드 전투 {len(fs)}번"))
     big = sorted((b for b in nights if len(b["pulls"]) >= 5), key=lambda b: (all(x["kill"] for x in b["pulls"][-1:]), -len(b["pulls"])))[:2]
     for b, ((boss, diff), t) in zip(nights, total.items()):
@@ -1228,6 +1238,8 @@ def cmd_fights(a):
         view = b["all"]
         if z["n"] >= 3:
             print(proof(f"{tag}첫 사망이 몰린 때: **{clock(z['from'] * 1000)}~{clock(z['to'] * 1000)}, {len(ps)}트 중 {z['n']}트** · " + ", ".join(f"{go(k, of.get(k) and f'{view}&type=damage-taken&ability={of[k]}')} {c}트" for k, c in z["skills"])))
+            if z["before"][0] * 5 >= len(ps):
+                print(proof(f"{tag}그보다 먼저 첫 사망이 난 트라이: **{z['before'][0]}트** · " + ", ".join(f"{go(k, of.get(k) and f'{view}&type=damage-taken&ability={of[k]}')} {c}트" for k, c in z["before"][1])))
         if "over" in z:
             print(proof(f"{tag}{clock(z['to'] * 1000)}까지 아무도 안 죽은 {z['over'][0]}트는 보통 {z['over'][1]}% 남음, 나머지 {z['under'][0]}트는 {z['under'][1]}% 남음"))
         if "half" in z:
@@ -1447,12 +1459,16 @@ def last_seconds(p, secs, end, full, url):
     return f"**{go(f'{nth(p)}, {clock(end * 1000)}에 죽기 직전', url)}**\n\n{table('시각', '체력', '크게 맞은 것')}\n" + "\n".join(rows)
 
 
+def killed(p, x):
+    return slain(x, p["names"], {i: a["name"] for i, a in p["actors"].items()})
+
+
 def crew(p, ds, me):
     """전투 하나를 공대 눈으로 볼 때 쓰는 자료."""
     f, t0 = p["f"], p["f"]["startTime"]
     return {"title": f"{nth(p)}", "boss": f"{f['name']} {LEVEL.get(f['difficulty'], '')}", "no": p["fight"], "n": nth(p), "result": "킬" if f["kill"] else f"{f['fightPercentage'] or 0:.0f}% 남음", "len": (f["endTime"] - t0) / 1000,
             "cls": {w["name"]: w["class"] for w in p["who"].values()}, "people": len(p["who"]), "s": t0, "log": link(p["code"], p["fight"]), "source": me,
-            "deaths": [[round((x["timestamp"] - t0) / 1000, 1), p["names"].get(x.get("killingAbilityGameID"), "알 수 없음"), x["targetID"] == me, x.get("killingAbilityGameID"), side(p["who"][x["targetID"]]), p["who"][x["targetID"]]["name"]] for x in ds]}
+            "deaths": [[(x["timestamp"] - t0) // 100 / 10, killed(p, x), x["targetID"] == me, x.get("killingAbilityGameID"), side(p["who"][x["targetID"]]), p["who"][x["targetID"]]["name"]] for x in ds]}
 
 
 def death(code, fight, name, sec):
@@ -1486,15 +1502,16 @@ def death(code, fight, name, sec):
         print(buf.getvalue().rstrip())
         listed(p["code"], p["fight"])
     if ds:
-        print("먼저 죽은 5명:", ", ".join(f"{clock(x['timestamp'] - t0)} {'나' if x['targetID'] == me else p['who'][x['targetID']]['role']} {nm(x.get('killingAbilityGameID'))}" for x in ds[:5]))
-        worst = collections.Counter(p["names"].get(x.get("killingAbilityGameID"), "알 수 없음") for x in ds).most_common(3)
+        print("먼저 죽은 5명:", ", ".join(f"{clock(x['timestamp'] - t0)} {'나' if x['targetID'] == me else p['who'][x['targetID']]['role']} {killed(p, x)}({x.get('killingAbilityGameID')})" for x in ds[:5]))
+        worst = collections.Counter(killed(p, x) for x in ds).most_common(4)
         half = ds[math.ceil(len(p["who"]) / 2) - 1] if len(ds) >= len(p["who"]) / 2 else None
-        print(proof(f"공대: 첫 사망 {go(clock(ds[0]['timestamp'] - t0), link(p['code'], p['fight']) + '&type=deaths')} {side(p['who'][ds[0]['targetID']])}, {p['names'].get(ds[0].get('killingAbilityGameID'), '알 수 없음')}" + (f" · {clock(half['timestamp'] - t0)}에 절반이 죽음" if half else f" · {len(ds)}명 죽음")))
-        print(fact(title(p), f"  공대 첫 사망 {clock(ds[0]['timestamp'] - t0)} {side(p['who'][ds[0]['targetID']])}, {nm(ds[0].get('killingAbilityGameID'))} · 죽은 사람 {len(ds)}명, 많이 죽은 기술 {', '.join(f'{n} {c}명' for n, c in worst)}"))
+        print(proof(f"공대: 첫 사망 {go(clock(ds[0]['timestamp'] - t0), link(p['code'], p['fight']) + '&type=deaths')} {side(p['who'][ds[0]['targetID']])}, {killed(p, ds[0])}" + (f" · {clock(half['timestamp'] - t0)}에 절반이 죽음" if half else f" · {len(ds)}명 죽음")),
+              *([proof("그다음 죽은 순서: " + ", ".join(f"{clock(x['timestamp'] - t0)} {'나' if x['targetID'] == me else side(p['who'][x['targetID']])} {killed(p, x)}" for x in ds[1:6]))] if len(ds) > 2 else []), sep="\n")
+        print(fact(title(p), f"  공대 첫 사망 {clock(ds[0]['timestamp'] - t0)} {side(p['who'][ds[0]['targetID']])}, {killed(p, ds[0])}({ds[0].get('killingAbilityGameID')}) · 죽은 사람 {len(ds)}명, 많이 죽은 기술 {', '.join(f'{n} {c}명' for n, c in worst)}"))
     if not any(x["targetID"] == me for x in ds):
         no = "내 캐릭터가 없는 전투라 공대만 봄" if me is None else "나는 안 죽음"
         print("이 전투에 내 캐릭터가 없음" if me is None else "이 전투에서 내 사망 없음")
-        print(fact(f"  {no}" if me is None else f"  이 전투에서 {no}"), proof(ds and f"[{nth(p)}]({link(p['code'], p['fight'])}&type=deaths): 공대 첫 사망 {clock(ds[0]['timestamp'] - t0)}, {p['names'].get(ds[0].get('killingAbilityGameID'), '알 수 없음')}. {no}"), sep="\n")
+        print(fact(f"  {no}" if me is None else f"  이 전투에서 {no}"), proof(ds and f"[{nth(p)}]({link(p['code'], p['fight'])}&type=deaths): 공대 첫 사망 {clock(ds[0]['timestamp'] - t0)}, {killed(p, ds[0])}. {no}"), sep="\n")
         show({})
         return "\n".join(out)
     print("전체 사망 순서:", ", ".join(f"{clock(x['timestamp'] - t0)} {'나' if x['targetID'] == me else p['who'][x['targetID']]['role']}" for x in ds[:12]))
@@ -1503,7 +1520,7 @@ def death(code, fight, name, sec):
             continue
         order, end = n, x["timestamp"]
         begin = max(t0, end - sec * 1000)
-        print(f"\n== {clock(end - t0)}에 {n}번째로 사망 · 마지막 기술 {nm(x.get('killingAbilityGameID'))}. 직전 {sec}초")
+        print(f"\n== {clock(end - t0)}에 {n}번째로 사망 · 마지막 기술 {killed(p, x)}({x.get('killingAbilityGameID')}). 직전 {sec}초")
         full = 0
         secs, taken, healed = collections.defaultdict(lambda: {"hp": [], "hit": {}, "debuff": {}, "cast": collections.Counter()}), collections.Counter(), collections.Counter()
         at = lambda e: secs[int((e["timestamp"] - t0) // 1000)]
@@ -1901,7 +1918,7 @@ def cmd_compare(a):
         typical = sorted(refs_, key=lambda r: sum(not i or x == i for _, x in r["when"]) / r["ms"])[len(refs_) // 2]
         pic, (a0, a1) = pic
         return f"\n{pic}\n\n🔗 가장 뒤처진 {clock(a0)}~{clock(a1)}만: [나]({m['at']}{view}{window(m['t0'], a0, a1)}) · [비교한 사람]({typical['at']}{view}{window(typical['t0'], a0, a1)})"
-    def show_screen(rows):
+    def show_screen(rows, best):
         """표와 시간대별 자료를 화면으로 저장한다."""
         flat = lambda s: re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", s).replace("*", "").strip()
         data = [{**_raw[r], "odd": odd(r)} if r in _raw else (lambda c: {"name": c[1].lstrip("⬜💀 "), "me": c[2], "usual": c[3], "far": -1})([flat(x) for x in r.split("|")]) for r in rows]
@@ -1921,16 +1938,27 @@ def cmd_compare(a):
         for i in lack:
             cut(label.get(i, "?"), lambda x, i=i: x == i, f"&type=casts&ability={i}")
         cut("모든 기술", lambda x: x not in auto, "&type=casts")
-        out = {"boss": f"{f['name']} {LEVEL[f['difficulty']]}" + (f" {pct:.0f}점" if pct is not None else ""), "no": p["fight"], "n": len(refs), "rows": data, "times": times,
+        out = {"boss": f"{f['name']} {LEVEL[f['difficulty']]}" + (f" {pct:.0f}점" if pct is not None else ""), "no": p["fight"], "n": len(refs), "rows": data, "times": times, "lead": (first(best) or {}).get("name"),
                "who": f"같은 네임드를 잡은 같은 전문화 {len(refs)}명, 템렙 {min(x.get('bracketData') or 0 for x, _ in refs)}~{max(x.get('bracketData') or 0 for x, _ in refs)} (나 {w['ilvl']:g})" + (f" · {clock(died)}에 죽기 전까지만" if died else "")}
         if getattr(a, "board", None):
             screen("week", f"{name}-종합", {**a.board, "compare": out})
         else:
             screen("compare", f"{p['code']}-{p['fight']}-비교", {"title": f"{nth(p)} 비교", "mark": nth(p), "meta": f"{clock(length)} · {'킬' if f['kill'] else '전멸'}", "foot": FOOT, **out})
     def odd(x):
-        """특성이 모두와 다를 때 거의 안 쓴 기술. 그 특성을 고르지 않아 없는 기술일 수 있다."""
+        """한 번도 안 썼거나, 특성이 모두와 다를 때 거의 안 쓴 기술. 고르지 않은 특성이나 없는 장신구일 수 있다."""
         r = _raw.get(x) or {}
-        return bool(w["talents"] and diff and 0 not in diff and "(분당)" in r.get("name", "") and r["me"] < .2 * statistics.median(r["refs"]))
+        if r and r["me"] == 0 and re.search("분당|유지율", r["name"]):      # 한 번도 안 쓴 것은 없는 기술이나 장신구일 수 있다
+            return True
+        return bool("(분당)" in r.get("name", "") and w["talents"] and diff and 0 not in diff and r["me"] < .2 * statistics.median(r["refs"]))
+
+    def first(best):
+        """가장 먼저 볼 것 하나. 답의 결론, 🎯, 화면 제목이 모두 이것이다. 기믹 때문일 수 있거나 결과일 뿐인 값은 다른 것이 없을 때만 고른다."""
+        def gap(r):
+            mid = statistics.median(r["refs"])
+            return (r["me"] / mid if mid else 1 + r["me"]) if r["more"] else mid / r["me"] if r["me"] else 9
+        rare = lambda r: "(분당)" in r["name"] and statistics.median(r["refs"]) < 1      # 한 전투에 몇 번 안 쓰는 기술은 한 번 차이로 크게 벌어진다
+        far = [_raw[x] for x in best if x in _raw and _raw[x]["far"] > 0 and not odd(x)]
+        return max(far, key=lambda r: ("보스와 떨어진" not in r["name"] and not r["name"].startswith(main), not rare(r), gap(r)), default=None)
 
     def tell(rows, best):
         """간단한 결과. 벌어진 줄과, 단정하면 안 되는 까닭."""
@@ -1941,17 +1969,17 @@ def cmd_compare(a):
                 c = [y.strip() for y in x.strip().strip("|").split("|")]
                 return f"{c[0]}: {'나 ' if '💀' not in c[0] else ''}{c[1]}" + (f", 보통 {c[2]}" if "💀" not in c[0] else f" ({c[3]})")
             mark = {2: "🟥", 1: "🟨"}.get(r["far"], "🟩")
-            return f"{mark} {go(r['name'], r['url'])}: 나 **{r['show']}**, 보통 {go(r['usual'], r['near'])}" + (" · 특성 차이일 수 있음" if odd(x) else "")
+            return f"{mark} {go(r['name'], r['url'])}: 나 **{r['show']}**, 보통 {go(r['usual'], r['near'])}" + (" · 특성이나 장비 차이일 수 있음" if odd(x) else "")
         lv = [x.get("bracketData") or 0 for x, _ in refs]
         fixed = [x for x in rows if x not in _raw]
         print(proof(*[said_(x) for x in fixed if "💀" in x], *[said_(x) for x in best if x in _raw], *[said_(x) for x in fixed if "💀" not in x],
                    f"비교: {f['name']} {LEVEL[f['difficulty']]} {nth(p)}({clock(length)}, {'킬' if f['kill'] else '전멸'}), 잡은 같은 전문화 {len(refs)}명, 템렙 {min(lv)}~{max(lv)}(나 {w['ilvl']:g})" + (", 순위 상위 15~35%" if pct is not None else ", 순위표 앞쪽의 아주 잘하는 사람들")))
-        rest = [_raw[x] for x in rows if x in _raw and x not in best]
+        rest, top = [_raw[x] for x in dict.fromkeys(base[:1] + rows) if x in _raw and x not in best], first(best)
         print(fact(f"{w['class']} {w['spec']}({side(w)})" + (f", 점수 {pct:.0f}점" if pct is not None else ""),
                    rest and "그 밖에: " + ", ".join(f"{r['name']} 나 {r['show']}/보통 {r['usual']}" for r in rest[:6]),
                    died and f"내가 {clock(died)}에 죽어, 모든 값은 그때까지만 센 것. 죽은 것과 덜 쓴 것을 나눠 말할 것",
                    len(fell) > bool(died) and f"{', '.join(fell[:-1] if died else fell)}에 죽었다가 살아남. 그 직후에 빈 것은 죽어 있던 시간",
-                   "목표로 쓸 값(비교한 사람 중 나와 가장 가까운 값): " + ", ".join(f"{r['name']} {r['high'] if r['more'] else r['low']}" for r in (_raw[x] for x in best if x in _raw and not odd(x)) if r["far"] > 0) if any(_raw.get(x, {}).get("far", 0) > 0 and not odd(x) for x in best) else "",
+                   top and f"가장 먼저 볼 것: {top['name']}. 화면 제목도 이것이므로 결론에 넣고, 🎯 줄은 이대로 붙인다: 🎯 **다음 목표:** {f['name']}에서 {top['name']} {top['show']} → **{top['high'] if top['more'] else top['low']}** (비교한 사람 중 나와 가장 가까운 값)",
                    w["talents"] and diff and 0 not in diff and "특성이 비교한 사람 모두와 다름. 특성 때문에 달라질 값은 고칠 점으로 단정하지 말 것",
                    (m["aug"] or aug) and bool(m["aug"]) != (aug > len(refs) / 2) and "증강 기원사가 있고 없는 것이 달라 DPS 차이의 일부는 그 때문일 수 있음",
                    w["role"] == "탱커" and "탱커 점수는 딜만 본 것. 낮다고 탱킹을 못한 것이 아님",
@@ -1979,7 +2007,7 @@ def cmd_compare(a):
         print("\n🟩 비슷 · 🟨 조금 벌어짐 · 🟥 크게 벌어짐" + (" · ⬜ 내가 바꿀 수 없는 조건" if any("⬜" in r for r in rows) else ""))
         print("\n" + TAP)
         print((cells(swing=True) if m["swing"] else "") or (cells(lack[0]) if lack else "") or cells() or "\n시간대별로는 뒤처진 구간이 없음")
-        show_screen(rows)
+        show_screen(rows, rows)
         return
     print(COPY)
     print("표는 아래 줄에서 결론의 근거가 되는 3~5줄만 고른다.\n")
@@ -1988,7 +2016,8 @@ def cmd_compare(a):
     if w["role"] == "힐러":
         print("\n🟩 비슷 · 🟨 조금 벌어짐 · 🟥 크게 벌어짐 · ⬜ 내가 바꿀 수 없는 조건")
     print("\n" + TAP)
-    tell([x for x in pics if x], sorted((x for x in pics if x and _raw.get(x, {}).get("far", 0) > 0), key=lambda x: (odd(x), -_raw[x]["far"]))[:4])
+    best = sorted((x for x in pics if x and _raw.get(x, {}).get("far", 0) > 0), key=lambda x: (odd(x), -_raw[x]["far"]))[:4]
+    tell([x for x in pics if x], best)
     shown = 0
     if row_apart:
         print(cells(swing=True))
@@ -2000,7 +2029,7 @@ def cmd_compare(a):
             shown += 1
     if not shown:
         print("\n시간대별로는 뒤처진 구간이 없음")
-    show_screen([x for x in pics if x])
+    show_screen([x for x in pics if x], best)
 
 
 def by_time(m, R, label, lack):
@@ -2074,7 +2103,7 @@ def mechanic(p, ids, begin, length, me=False):
     """begin(ms)부터 length(ms)까지 그 기술이 공대에 한 일. me(없으면 None)를 주면 사람마다 맞은 횟수도 돌려준다."""
     f, t0 = p["f"], p["f"]["startTime"]
     t1, who = min(f["endTime"], t0 + length), p["who"]
-    own, each = collections.Counter(), collections.Counter()
+    own, each, up = collections.Counter(), collections.Counter(), {}
     out = {"직접 맞은 횟수": 0, "맞은 뒤 이어진 지속 피해 횟수": 0, "맞은 사람": set(), "디버프 걸림": 0, "가장 높은 중첩": 0, "해제": 0, "차단": 0, "이 기술로 사망": 0}
     some = ",".join(map(str, ids))
     find = json.dumps(f'ability.id in ({some}) or type in ("death","dispel","interrupt")')      # 해제와 차단은 대상 기술로 거를 수 없어 모두 받는다
@@ -2090,12 +2119,13 @@ def mechanic(p, ids, begin, length, me=False):
         elif x["type"] in ("applydebuff", "applydebuffstack") and i in ids and on in who:
             out["디버프 걸림"] += x["type"] == "applydebuff"
             out["가장 높은 중첩"] = max(out["가장 높은 중첩"], x.get("stack", 1))
+            up.setdefault(x.get("stack", 1), clock(x["timestamp"] - t0))
         elif x["type"] in ("dispel", "interrupt") and x.get("extraAbilityGameID") in ids:
             out["해제" if x["type"] == "dispel" else "차단"] += 1
         elif x["type"] == "death" and on in who and x.get("killingAbilityGameID") in ids:
             out["이 기술로 사망"] += 1
     out["맞은 사람"] = len(out["맞은 사람"])
-    return out if me is False else (out, own, each)
+    return out if me is False else (out, own, each, up)
 
 
 def cmd_mechanic(a):
@@ -2147,13 +2177,15 @@ def cmd_mechanic(a):
     if len(refs) < 3:
         raise Stop(f"비교할 공대가 {len(refs)}곳뿐이라 비교하지 않음")
     myself = mine(p, [c["name"] for c in characters(a.char)], False)
-    m, own, each = mechanic(p, ids, begin, length, myself)
+    m, own, each, up = mechanic(p, ids, begin, length, myself)
     print(title(p))
     print("기술:", ", ".join(f"{p['names'].get(i, '이 로그에 없음')}({i})" for i in ids))
     print(f"잡은 공대 {len(refs)}곳과 {clock(begin)}부터 {clock(length)}까지 비교 (공대 전체. 우리 | 최소~최대, 중앙값). ▼▲가 없으면 차이로 말하지 않는다")
     for k in m:
         v = [r[k] for r in refs]
         print(f"{spread(m[k], v)} {k}: {m[k]} | {min(v)}~{max(v)}, {statistics.median(v):g}")
+    if len(up) > 1:
+        print("우리 중첩이 오른 때(공대에서 가장 먼저 그 중첩이 된 사람 기준): " + " → ".join(f"{k}중첩 {t}" for k, t in sorted(up.items())[:12]))
     print("비교한 로그:", " ".join(u for u, _ in links))
     skills = ", ".join(sorted({p["names"][i] for i in ids if i in p["names"]}))
     print("이 전투에 내 캐릭터는 없음. 공대만 비교함" if myself is None else "그중 나(우리 공대 한 사람 평균):", ", ".join(f"{k} {own[k]}번({m[k] / len(p['who']):.1f}번)" for k in ("직접 맞은 횟수", "맞은 뒤 이어진 지속 피해 횟수") if myself is not None))
@@ -2313,7 +2345,7 @@ def moves(p, ds, me, mid, aim, casts):
     with ThreadPoolExecutor(3) as t:      # 적의 자리는 1초에 한 번만 골라 받는다. 모두 받으면 서너 배가 든다
         hurt, seen, stuck = t.map(get, ("dataType:DamageTaken,includeResources:true", 'dataType:DamageDone,includeResources:true,filterExpression:"timestamp % 1000 < 60"', "dataType:Debuffs"))
     where, foes, last, names = collections.defaultdict(list), collections.defaultdict(list), {}, {}
-    sec = lambda x: round((x["timestamp"] - t0) / 1000, 1)
+    sec = lambda x: (x["timestamp"] - t0) // 100 / 10      # 글의 시각과 어긋나지 않게 버린다
     call = lambda i: names.setdefault(p["names"].get(i, "알 수 없음"), len(names))
     for x in sorted(casts + hurt + seen, key=lambda x: x["timestamp"]):
         if x.get("x") is None:
@@ -2519,14 +2551,39 @@ def cmd_study(a):
             for j, u in at.items():
                 spots[-1][2][j] = min(u, spots[-1][2].get(j, u))
         else:
-            spots.append([t, [(i, k)], dict(at)])
-    call = lambda x: ", ".join(f"{labels[i]} {k}번째" for i, k in x[1])
+            spots.append([t, [(i, k)], dict(at), None])
+    call = lambda x: x[3] or ", ".join(f"{labels[i]} {k}번째" for i, k in x[1])
 
     def tied(at, t):
         """그 시각에 가장 가까운 순간의 번호. at은 순간마다 그 공대에서 나온 시각."""
         c = [(abs(t - u), n_) for n_, u in at.items() if -4000 <= t - u <= 10000]
         return min(c)[1] if c else None
-    times = [{n_: x[2][j] for n_, x in enumerate(spots) if j in x[2]} for j in range(n)]
+    timed = lambda: [{n_: x[2][j] for n_, x in enumerate(spots) if j in x[2]} for j in range(n)]
+    times = timed()
+    # 적의 기술 기록이 없는 때(쫄, 단계가 바뀔 때)에 여러 공대가 함께 쓴 공생기도 한 순간으로 본다. 바로 앞 기술에서 몇 초 뒤인지로 맞춘다
+    loose = collections.defaultdict(list)
+    for j, q in enumerate(qs):
+        for t, i, cls, on, by in q["used"]:
+            if i in SHARED | HEALCD and tied(times[j], t) is None:
+                prior = max(((u, n_) for n_, u in times[j].items() if u <= t), default=None)
+                if prior:
+                    loose[prior[1]].append((t - prior[0], j, t))
+    more_ = []
+    for n_, v in loose.items():
+        if len({j for _, j, _ in v}) * 2 > n:
+            at, off = {}, mid(d for d, _, _ in v)
+            for d, j, t in sorted(v):
+                if abs(d - off) <= 15000:
+                    at.setdefault(j, t)
+            if len(at) * 2 > n:
+                more_.append((n_, mid(at[j] - times[j][n_] for j in at), at))
+    after_ = {}      # 새 순간 → (앞 순간, 몇 ms 뒤). 우리 로그에서 같은 때를 찾는 데 쓴다
+    for n_, off, at in more_:
+        x = [spots[n_][0] + off, [], at, f"{call(spots[n_])} {off / 1000:.0f}초 뒤(적의 기술 기록은 없음)"]
+        after_[id(x)] = (spots[n_], off)
+        spots.append(x)
+    spots.sort(key=lambda x: x[0])
+    times = timed()
     listing = lambda c: ", ".join(f"{names.get(i) or i}{f' {k}번' if k > 1 else ''}" for i, k in c.most_common())
     plan = collections.defaultdict(lambda: [collections.Counter(), set()])
     for j, q in enumerate(qs):
@@ -2539,6 +2596,12 @@ def cmd_study(a):
     if ours:
         names = {**ours["names"], **names}
         reach = {n_: min(ours["cast"][i][k - 1] for i, k in x[1] if len(ours["cast"].get(i, [])) >= k) for n_, x in enumerate(spots) if any(len(ours["cast"].get(i, [])) >= k for i, k in x[1])}
+        for n_, x in enumerate(spots):
+            if id(x) in after_:
+                base, off = after_[id(x)]
+                k = next(i for i, y in enumerate(spots) if y is base)
+                if k in reach and reach[k] + off < ours["length"]:
+                    reach[n_] = reach[k] + off
         reach = {n_: t for n_, t in reach.items() if abs(t - spots[n_][0]) <= 60000}      # 훨씬 일찍 나온 것은 기믹을 놓쳐 나온 것일 수 있어 같은 순간으로 보지 않는다
         for t, i, cls, on, by in ours["used"]:
             x = tied(reach, t)
@@ -2556,13 +2619,14 @@ def cmd_study(a):
         k = home if home in x[2] else min(x[2])
         return go(clock(x[0]), f"{link(qs[k]['code'], qs[k]['fight'])}&type=casts{window(qs[k]['f']['startTime'], max(0, x[2][k] - 5000), x[2][k] + 15000)}")
     print("\n== 공생기와 힐 쿨기를 쓴 때 (몇 곳이 그때 썼나. 피해는 그 뒤 10초의 최고치가 전투 평균의 몇 배인지. 시각을 누르면 잡은 공대 한 곳의 그 순간이 열림)")
-    shown = 0
+    shown, peak = 0, []
     for n_, x in enumerate(spots):
-        got = plan.get(n_, [collections.Counter(), set()])
+        got = plan[n_] if n_ in plan else [collections.Counter(), set()]
         big = [h for h in (heavy(qs[j], t) for j, t in x[2].items()) if h is not None]
         big = mid(big) if big else 0
         if begin <= x[0] <= end and (len(got[1]) * 2 >= n or big >= 1.6):
             shown += 1
+            peak.append((n_, x[0], max(1, round(sum(got[0].values()) / n)), big))
             print(f"{there(x)} {call(x)} | 피해 {big:.1f}배 | {len(got[1])}/{n}곳{': ' + listing(got[0]) if got[0] else ''}" + (f" | 우리: {', '.join(own[n_]) or '없음'}" if n_ in reach else ""))
     if not shown:
         print("절반 넘는 공대가 같은 때에 쓴 것이 없음. 아래 한 공대의 순서를 본다")
@@ -2617,6 +2681,39 @@ def cmd_study(a):
         print(f"\n== 우리 {nth(ours)}에서 쓴 공생기와 힐 쿨기 (배정 제안은 여기 있는 것으로만 짠다. 이 트라이에 안 쓴 것은 안 나옴)\n" + (", ".join(f"{names.get(i) or i}({CLASS_KR.get(cls, cls)}) {' '.join(v)}" for (by, i, cls), v in mine_.items()) or "없음"))
     had = [i for i in dict.fromkeys(i for q in ([ours] if ours else qs) for t, i, cls, on, by in q["used"] if i in SHARED | HEALCD) if gaps[i]]
     print("같은 사람이 다시 쓴 짧은 간격(이보다 촘촘한 배정은 쿨타임이 안 될 수 있음): " + ", ".join(f"{names.get(i) or i} {clock(sorted(gaps[i])[1 if len(gaps[i]) > 2 else 0])}" for i in had))
+    if ours and peak:
+        LATE, least = 9000, lambda i: sorted(gaps[i])[1 if len(gaps[i]) > 2 else 0]      # 그 순간의 9초 안에만 돌아오면 쓸 수 있다고 본다
+        put, moving = collections.defaultdict(list), {x[0] for x in peak}      # 고쳐 놓을 순간이 아닌 때에 쓴 것은 그대로 둔다
+        for t, i, cls, on, by in ours["used"]:
+            if i in SHARED | HEALCD and gaps[i]:
+                put[by, i] += [] if tied(reach, t) in moving else [(t, None)]
+
+        def ready(who, t):
+            """그 사람이 t쯤에 쓸 수 있는 시각. 안 되면 None."""
+            gap = least(who[1])
+            u = t
+            for v, _ in sorted(put[who]):
+                if abs(u - v) < gap:
+                    if v > u:
+                        return None
+                    u = v + gap
+            return u if u <= t + LATE and all(abs(u - v) >= gap for v, _ in put[who]) else None
+
+        def give(n_, t):
+            c = [(plan[n_][0][who[1]] if n_ in plan else 0, -least(who[1]), -u, who, u) for who in list(put) if not any(m_ == n_ for _, m_ in put[who]) for u in [ready(who, t)] if u is not None]
+            if c:
+                *_, who, u = max(c, key=lambda x: x[:3])
+                put[who].append((u, n_))
+        for turn in range(max(x[2] for x in peak)):      # 모든 순간에 하나씩 먼저 놓고, 많이 쓴 순간부터 더 놓는다
+            for n_, t, need, big in sorted(peak, key=lambda x: (-x[2], -x[3])):
+                if need > turn:
+                    give(n_, t)
+        print("\n== 우리 배정 초안 (추정. 도구가 짠 것. 다시 쓴 간격을 지키고, 순간마다 잡은 공대가 쓴 개수만큼 놓았다. '우리 배정' 칸에는 이것을 쓴다. 바꿔 달라고 하면 간격을 지키고, 옮겨서 비는 순간을 함께 말한다)")
+        for n_, t, need, big in peak:
+            mine__ = sorted((u, names.get(who[1]) or str(who[1]), CLASS_KR.get(p_cls, p_cls)) for who, v in put.items() for u, m_ in v if m_ == n_ for p_cls in [ours["who"].get(who[0], {}).get("class", "?")])
+            print(f"{clock(t)} {call(spots[n_])}: " + (", ".join(f"{k}({c})" + (f" {clock(u)}에" if u - t > 1000 else "") for u, k, c in mine__) or "돌아온 것이 없음") + f" (잡은 공대는 보통 {need}개)")
+        if begin < ours["length"]:
+            print("앞에서 쓴 것이 달라지면 이 초안도 달라진다")
     hurt = collections.Counter()
     for q in qs:
         whole_ = sum(q["hurt"].values()) or 1
@@ -2645,10 +2742,10 @@ def film(p, mid, me, ds=None, label=None):
     if not got:
         raise Stop("이 로그에는 위치 기록이 없음")
     near = [x for x in ds if mid - 20000 <= x["timestamp"] - t0 <= mid + 15000]
-    print(f"{title(p)}\n전투 전체의 움직임을 화면으로 만들었음. {clock(mid)} 앞뒤에 죽은 사람: " + (", ".join(f"{clock(x['timestamp'] - t0)} {'나' if x['targetID'] == me else side(p['who'][x['targetID']])} {p['names'].get(x.get('killingAbilityGameID'), '?')}" for x in near) or "없음"))
+    print(f"{title(p)}\n전투 전체의 움직임을 화면으로 만들었음. {clock(mid)} 앞뒤에 죽은 사람: " + (", ".join(f"{clock(x['timestamp'] - t0)} {'나' if x['targetID'] == me else side(p['who'][x['targetID']])} {killed(p, x)}" for x in near) or "없음"))
     work = targets(p, ds, me, aim)
     print(at_work(work, mid))
-    screen("fight", f"{p['code']}-{p['fight']}-재생-{clock(mid).replace(':', '분')}초", {**crew(p, ds, me), "replay": got, "aim": work, "from": mid / 1000}, label or f"{nth(p)} {clock(mid)}부터 재생")
+    screen("fight", f"{p['code']}-{p['fight']}-재생-{clock(mid).replace(':', '분')}초", {**crew(p, ds, me), **({"n": "잡은 공대"} if label else {}), "replay": got, "aim": work, "from": mid / 1000}, label or f"{nth(p)} {clock(mid)}부터 재생")
     did(f"{f['name']} {nth(p)} {clock(mid)}부터 리플레이", p["code"], head(p["code"])["startTime"], None)
 
 

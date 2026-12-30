@@ -254,8 +254,8 @@ function healed(A, d) {
 const where_ = (d) => { const name = `${d.boss} ${d.n} · ${d.result.replace('보스 체력 ', '')}`; if (!d.day) return name
   const b = el('button', 'where', `${d.day.date.slice(5, 10).replace(/^0?(\d+)-0?(\d+)$/, '$1월 $2일')} · ${name}${d.day.best === d.no && d.result !== '킬' ? ' · 가장 멀리 감' : ''}`, el('i')); b.title = '다른 전투 고르기'; b.onclick = () => document.querySelector('.list_').scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' }); return b }
 function mineOf(d, M, seg) {
-  const show = (at, more) => d.replay && el('section', 'card first', field(d.replay, d, d.from ?? at, true), more), f = d.deaths[0]
-  if (!M) return [hero(where_(d), '나는 죽지 않았습니다', f && ['공대 첫 사망은 ', B(mmss(f[0])), ' ', f[4], ', ', B(f[1])], seg), show(f ? f[0] : 0)]
+  const show = (at, more) => d.replay && el('section', 'card first', field(d.replay, d, d.from ?? at, true), more), f = d.deaths[0], my = d.deaths.find((x) => x[2])
+  if (!M) return [hero(where_(d), my ? [B(mmss(my[0])), '에 사망'] : '나는 죽지 않았습니다', my ? ['마지막에 맞은 것은 ', B(my[1]), ...(my === f ? [] : [` · 공대 첫 사망은 ${mmss(f[0])} ${f[4]}`])] : f && ['공대 첫 사망은 ', B(mmss(f[0])), ' ', f[4], ', ', B(f[1])], seg), show(f ? f[0] : 0)]
   const { secs, main, end } = M, total = M.taken.reduce((a, x) => a + x[1], 0) || 1, n = secs.length, share = Math.round((100 * M.taken[0][1]) / total), stacks = secs.filter((x) => x.stack != null), s0 = stacks[0]?.stack, s1 = stacks.at(-1)?.stack
   const sum = (x) => x.hits.reduce((p, q) => p + q[2], 0), hp = secs.map((x, i) => [i, x]).filter(([, x]) => x.lo != null), casts = secs.flatMap((x) => x.cast.map((c) => [x.t, c])), last = casts.at(-1), mine = `${d.log}&source=${d.source}`
   const info = (x) => [`${mmss(x.t)}${x.lo == null ? '' : ` · 체력 ${Math.round(x.hi)}→${Math.round(x.lo)}%`}`, ...x.hits.slice(0, 4).map((q) => `${q[0]}${q[1] > 1 ? ` ${q[1]}번` : ''} ${man(q[2])}`), ...(x.cast.length ? [`쓴 기술: ${x.cast.join(', ')}`] : [])]
@@ -412,7 +412,7 @@ function field(R, d, at, self) {
 /** 비교: 가장 크게 벌어진 것 하나만 크게, 나머지는 접는다. raid면 우리 공대와 잡은 공대 */
 const gapOf = (r) => { if (!r.refs) return 0; const m = mid(r.refs); return r.more ? (m ? r.me / m : 1 + r.me) : m && r.me ? m / r.me : 9 }
 const say = (r) => { const m = mid(r.refs); return r.more ? (m ? `보통의 ${(r.me / m).toFixed(1)}배` : '보통은 거의 없음') : `보통의 ${m ? Math.round((100 * r.me) / m) : 100}%` }
-const deg = (r) => (r.odd ? '특성 차이일 수 있음' : r.far > 1 ? '크게 벌어짐' : r.far > 0 ? '조금 벌어짐' : '비슷함')
+const deg = (r) => (r.odd ? '특성이나 장비 차이일 수 있음' : r.far > 1 ? '크게 벌어짐' : r.far > 0 ? '조금 벌어짐' : '비슷함')
 let US = '나', THEM = '보통'
 function pair(r, big) {
   if (!r.refs) return el('div', 'pair', el('div', 't', B(r.name), el('small', '', '내가 바꿀 수 없는 조건')), el('div', 'l me', US, el('span', '', r.me), el('span')), el('div', 'l', THEM, el('span', '', r.usual), el('span')))
@@ -436,8 +436,8 @@ function times(list) {
 }
 const worst = (list) => { const c = list[0].cells.map((x, i) => [x.refs ? mid(x.refs) - x.me : 0, i]).sort((a, b) => b[0] - a[0])[0]; return c && c[0] > 0 ? `${mmss(c[1] * 30)}부터 30초 동안 가장 뒤처짐 (${list[0].name})` : '뒤처진 구간 없음' }
 function compared(d) {
-  const all = d.rows.filter((r) => r.refs).sort((a, b) => !!a.odd - !!b.odd || b.far - a.far || gapOf(b) - gapOf(a)), big = all[0]?.far > 0 && !all[0].odd ? all[0] : null, rest = d.rows.filter((r) => r !== big), n = (k) => rest.filter((r) => r.far === k && !r.odd).length, odd = rest.filter((r) => r.odd).length
-  const gist = [[n(2), '크게 벌어짐'], [n(1), '조금 벌어짐'], [n(0), '비슷함']].filter(([c]) => c).map(([c, t]) => `${t} ${c}개`).concat(odd ? `특성 차이일 수 있음 ${odd}개` : []).join(' · ')
+  const all = d.rows.filter((r) => r.refs).sort((a, b) => !!a.odd - !!b.odd || b.far - a.far || gapOf(b) - gapOf(a)), big = all.find((r) => r.name === d.lead) ?? (all[0]?.far > 0 && !all[0].odd ? all[0] : null), rest = d.rows.filter((r) => r !== big), n = (k) => rest.filter((r) => r.far === k && !r.odd).length, odd = rest.filter((r) => r.odd).length
+  const gist = [[n(2), '크게 벌어짐'], [n(1), '조금 벌어짐'], [n(0), '비슷함']].filter(([c]) => c).map(([c, t]) => `${t} ${c}개`).concat(odd ? `특성이나 장비 차이일 수 있음 ${odd}개` : []).join(' · ')
   return [big, folds(rest.length && fold('다른 항목', gist || '조건만 다름', () => { const v = rest.map((r) => pair(r)), more = put(el('button', '', `${v.length - 4}개 더 보기`), { background: 'var(--press)' }), box = el('div', '', v.slice(0, 4)); more.onclick = () => { box.append(...v.slice(4)); more.remove() }; return [box, v.length > 4 && more] }), d.times?.length && fold('언제 뒤처졌나', worst(d.times), () => times(d.times)), fold(US === '나' ? '누구와 비교했나' : '어느 공대와 비교했나', US === '나' ? `같은 전문화 ${d.n}명의 보통 값` : `같은 네임드를 잡은 공대 ${d.n}곳의 보통 값`, () => [el('p', '', d.who), small(d.foot)]))]
 }
 function compare(d) {
@@ -445,7 +445,7 @@ function compare(d) {
   const [big, more] = compared(d), name = big?.name.replace(/\(분당\)$/, '')
   const E = raid && d.each?.filter((x) => x[3]), typical = E?.length && mid(d.each.map((x) => x[3])), my = d.each?.find((x) => x[2])
   if (E?.length) more.prepend(fold('누가 맞았나', `가장 많이 맞은 사람 ${E[0][3]}번 · 우리 보통 ${typical}번${my ? ` · 나 ${my[3]}번` : ''}`, () => [el('div', 'hdr', small('많이 맞은 순서입니다. 누르면 그 사람이 언제 맞았는지 로그에서 봅니다.'), naming()), ...E.slice(0, 12).map(([job, name, me, c, url]) => el('div', `count${me ? ' on' : ''}`, link(url, who(job, name, me)), put(el('i'), { width: `${(100 * c) / E[0][3]}%` }), el('span', '', `${c}번`))), E.length > 12 && small(`나머지 ${E.length - 12}명은 ${E[12][3]}번 이하입니다.`), small('맡은 역할 때문에 많이 맞을 수도 있습니다.')]))
-  page(raid ? 'raid' : 'me', hero([d.boss, d.mark, d.meta].filter(Boolean).join(' · '), big ? [d.skill && `${d.skill} `, B(name), `, ${say(big).replace('보통', THEM)}`].filter(Boolean) : '크게 벌어진 것이 없습니다', big && [B(`${US} ${big.show}`), ` · ${THEM} ${big.usual}`]), big && el('section', 'card', el('h2', '', '가장 크게 벌어진 것'), pair(big, true)), more)
+  page(raid ? 'raid' : 'me', hero([d.boss, d.mark, d.meta].filter(Boolean).join(' · '), big ? [d.skill && `${d.skill} `, B(name), `, ${say(big).replace('보통', THEM)}`].filter(Boolean) : '크게 벌어진 것이 없습니다', big && [B(`${US} ${big.show}`), ` · ${THEM} ${big.usual}`]), big && el('section', 'card', el('h2', '', d.lead ? '가장 먼저 볼 것' : '가장 크게 벌어진 것'), pair(big, true)), more)
 }
 function week(d) {
   const old = d.list.some((r) => r.last != null), row = (r) => el('div', 'sc', el('span', '', link(r.url, r.name), el('small', '', r.res)), r.score == null ? el('span') : hint(el('div', 'b', put(el('i'), { width: `${r.score}%` }), r.last != null && put(el('u'), { left: `${r.last}%` })), [r.name, `${r.score}점`, ...(r.last == null ? [] : [`지난주 ${r.last}점`]), `먼저 죽은 3명에 든 것 ${r.n}번 중 ${r.first}번`]), el('strong', '', r.score == null ? '–' : `${r.score}점`, r.last != null && r.score != null && el('small', '', `지난주 ${r.last}`)))

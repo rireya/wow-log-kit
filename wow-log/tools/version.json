@@ -1,12 +1,12 @@
 {
- "version": "2026.12.30-8",
- "news": "평소 답을 Sonnet으로 바꿔 클로드 사용량이 절반쯤으로 줄었어요",
+ "version": "2026.12.30-9",
+ "news": "캐릭터를 등록할 때 나던 오류를 고쳤어요. 답과 화면이 같은 목표를 가리키고, 쫄 평타로 죽은 것과 공생기 배정 초안이 나와요",
  "files": {
-  "CLAUDE.md": "2696b8c6d0163c0bc2f33757a5ca0ab11d4fa8deb86747c506a2c3d26c2e3a80",
+  "CLAUDE.md": "b22823fcf16d44cf9934fc7ad39f9ec5e5d2c168a67865565758c3d8e720a6b2",
   "시작하기.txt": "81dd069025467aa94af0c6b8f91a97b3262fa1cc9d08acc58066ed4a4acf50a5",
-  "tools/wow.py": "e26164417c8e57f7102eeb841b3333e9807adbd68862bebf263f3296b3c92ecf",
-  "tools/view.html": "c2c6ce6308fdccde19a266516bc77b529bacf5867b25962e22a4102f2336a098",
+  "tools/wow.py": "2715318abb7129f43997a408baef158adf496f04debb6a0f36e92d147ad2d30c",
+  "tools/view.html": "f02175070534a2389da563cc0d85c87eeaf30ca9575b1cf35037ae85f94f5f05",
   "tools/help.md": "5e9652c0a93452a923323e5f621349677a2bb7ff18f3f97faabbd7050eca3f77",
-  ".claude/agents/deep.md": "268ab81fb4642785ec88bc4f3901020776db5bfba8b41279b6b563407f737a74"
+  ".claude/agents/deep.md": "c07cbba44dc8b8f387137b6f377739bd1efd57a68d03199a35b94ec8f33602f2"
  }
 }
