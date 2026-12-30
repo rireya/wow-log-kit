@@ -18,6 +18,7 @@ python tools/wow.py compare <로그> <전투>          같은 전문화 유저 5
 python tools/wow.py mechanic <로그> <전투> --id 1,2   그 기술을 잡은 공대 5곳과 비교 (맞은 횟수, 중첩, 해제, 차단)
                                                   한 구간만 보려면 --from 3:45 --to 4:30
 python tools/wow.py replay <로그> <전투> --at 4:30  그때부터 보여주는 리플레이와, 그 순간의 자리, 딜 타겟, 힐 타겟
+python tools/wow.py open [화면 파일]                앱에서 화면이 안 열릴 때 평소 쓰는 브라우저로 연다. 적지 않으면 마지막에 만든 화면
 python tools/wow.py study <네임드> [--log <우리 로그>] [--from 4:00 --to 6:00]
                                                   공부할 재료: 잡은 공대 5곳의 기술 시각, 공생기와 외생기 분배, 도발, 블러드, 킬 리플레이
 python tools/wow.py query <파일.graphql> [--vars JSON]  위에 없는 조회
@@ -27,7 +28,7 @@ week, fights, death, compare, mechanic은 답에 쓸 것만 짧게 준다. 자�
 """
 import contextlib
 import io
-import argparse, base64, collections, csv, glob, gzip, hashlib, json, math, os, re, shutil, ssl, statistics, struct, subprocess, sys, threading, time, webbrowser, zlib
+import argparse, base64, collections, csv, glob, gzip, hashlib, json, math, os, pathlib, re, shutil, ssl, statistics, struct, subprocess, sys, threading, time, webbrowser, zlib
 import urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -63,7 +64,8 @@ FRESH = 20 * 60         # 아직 더 붙을 수 있는 로그도 이만큼(초) 
 RANK_DAYS = 7           # 순위표는 이만큼(일) 다시 쓴다
 LIMITS = "rateLimitData{limitPerHour pointsSpentThisHour databaseLimitPerHour databasePointsSpentThisHour pointsResetIn}"
 WEEK_COST = 300         # 종합 분석 한 번에 드는 점수(많이 들 때)
-CACHE_MB, VIEW_MB = 300, 200
+FEW = 600, 210          # 남은 조회 점수와 순위 조회 점수가 이보다 적으면 모자란다고 알린다. 한도는 WCL 계정 등급마다 달라 %로 정하지 않고, 늘 답에 함께 오는 값을 쓴다
+CACHE_MB, VIEW_MB, PACKED, PAGE_KB = 300, 200, 8, 900
 
 
 class Stop(Exception):
@@ -206,7 +208,9 @@ def battery():
     if until is None:
         return f"🔋 로그 조회 한도 {bar(100)} 100% 남음"
     more = " · 종합 분석은 그 뒤에 하는 게 좋아요" if points < WEEK_COST else ""
-    return f"{'🪫' if points < WEEK_COST or pct < 20 else '🔋'} 로그 조회 한도 {bar(pct)} {pct:.0f}% 남음 · {at_time(until)}에 다시 가득 차요{more}"
+    m = _meter or recall(METER)
+    few = points < FEW[0] or m.get("dblimit") and m["dblimit"] - m["db"] < FEW[1]
+    return f"{'🪫' if few else '🔋'} 로그 조회 한도 {bar(pct)} {pct:.0f}% 남음 · {at_time(until)}에 다시 가득 차요{more}"
 
 
 def wcl(query, variables=None, meter=True):
@@ -228,7 +232,7 @@ def wcl(query, variables=None, meter=True):
         with _lock:
             m = {**recall(METER), **_meter}
             known = m.get("until", 0) > time.time()      # 언제 풀리는지 모르면 늦어도 한 시간 뒤로 본다
-            _meter.update({"limit": m.get("limit") or 3000, "used": 1e9, "dblimit": m.get("dblimit"), "db": m.get("db", 0),
+            _meter.update({"limit": m.get("limit") or 1, "used": 1e9, "dblimit": m.get("dblimit"), "db": m.get("db", 0),
                            "until": m["until"] if known else time.time() + 3600, "guess": m.get("guess", False) if known else True})
         raise _spent
     try:
@@ -621,29 +625,66 @@ def screen(kind, name, data, label=None):
     try:
         with open(os.path.join(ROOT, "tools", "view.html"), encoding="utf-8") as f:
             page = f.read()
-        text = json.dumps({"kind": kind, **data}, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
         os.makedirs(os.path.join(MY, "view"), exist_ok=True)
-        path = os.path.join(MY, "view", name + ".html")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(page.replace("/*DATA*/", text))
+        write_page(os.path.join(MY, "view", name + ".html"), page, {"kind": kind, **data})
     except OSError as e:
         print(f"화면은 저장하지 못함: {e}")
         return
     print(f"{VIEW}📊 [{label or '화면으로 보기'}](my/view/{name}.html)")
 
 
-def listed(code, fight):
-    """이 로그로 이미 만든 화면에도, 방금 만든 리플레이로 바로 가는 단추가 나오게 한다."""
-    for path in glob.glob(os.path.join(MY, "view", f"{code}-*-전투.html")):
-        try:
-            with open(path, encoding="utf-8") as f:
-                page = f.read()
-            new = re.sub(r'"made":\[([\d,]*)\]', lambda m: '"made":[%s]' % ",".join(sorted({*filter(None, m[1].split(",")), str(fight)}, key=int)), page, count=1)
-            if new != page:
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(new)
-        except OSError:
-            pass
+def squeeze(d):
+    """화면 자료를 압축한 글자. 앱이 큰 화면 파일을 못 띄울 수 있어 파일을 작게 만든다."""
+    return base64.b64encode(zlib.compress(json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode(), 9)).decode()
+
+
+def write_page(path, page, d, others=()):
+    """화면 파일 하나를 쓴다. others는 함께 담을 다른 리플레이. 전장 지도는 여러 전투가 같은 것을 쓰므로 한 번만 담는다."""
+    maps, slim = [], []
+    for x in (d, *others):
+        field = (x.get("replay") or {}).get("map")
+        if field and field.get("src"):
+            if field["src"] not in maps:
+                maps.append(field["src"])
+            x = {**x, "replay": {**x["replay"], "map": {**field, "src": maps.index(field["src"])}}}
+        slim.append(x)
+    pack = {"maps": maps, "fights": {str(x["no"]): squeeze({k: v for k, v in x.items() if k != "day"}) for x in slim[1:]}}
+    text = page.replace("/*PACK*/", json.dumps(pack)).replace("/*DATA*/", squeeze(slim[0]))
+    if len(text) > PAGE_KB * 1000 and others:      # 앞의 것이 최근에 만든 것이라 뒤에서부터 뺀다
+        return write_page(path, page, d, others[:-1])
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def read_page(path):
+    """write_page로 쓴 화면의 자료. 예전 도구가 만든 화면이면 없음."""
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    data, pack = (re.search(rf'<script id="{k}" type="text/plain">(.*?)</script>', text, re.S) for k in ("data", "pack"))
+    if not data or not pack:
+        return {}
+    d, maps = json.loads(zlib.decompress(base64.b64decode(data[1]))), json.loads(pack[1])["maps"]
+    if (d.get("replay") or {}).get("map"):
+        d["replay"]["map"]["src"] = maps[d["replay"]["map"]["src"]]
+    return d
+
+
+def bundle(code):
+    """이 로그로 만든 리플레이들을 서로의 화면에 담아, 한 화면 안에서 바꿔 볼 수 있게 한다.
+    클로드 앱은 화면 파일을 하나씩 따로 띄우므로 옆 파일로 가는 링크는 끊긴다. 최근 것부터 PACKED개까지, 파일이 PAGE_KB를 넘지 않게 담는다."""
+    try:
+        pages = []
+        for path in sorted(glob.glob(os.path.join(MY, "view", f"{code}-*-전투.html")), key=os.path.getmtime, reverse=True)[:PACKED + 1]:
+            d = read_page(path)
+            if d.get("replay") and d.get("day"):
+                pages.append((path, os.stat(path), d))
+        with open(os.path.join(ROOT, "tools", "view.html"), encoding="utf-8") as f:
+            page = f.read()
+        for path, was, d in pages if len(pages) > 1 else ():
+            write_page(path, page, d, [x for _, _, x in pages if x["no"] != d["no"]])
+            os.utime(path, (was.st_atime, was.st_mtime))      # 오래된 것부터 지우는 순서가 바뀌지 않게 한다
+    except (OSError, ValueError, KeyError, TypeError, IndexError, zlib.error):
+        pass
 
 
 def versus(name, me, refs, show, more=False, always=False, url=None, urls=None):
@@ -743,8 +784,8 @@ def tried(fs):
 
 SETUP = """다음: 아래대로 한 단계씩 안내한다. 이미 물은 질문이 있으면 기억해 두었다가 준비가 끝나는 즉시 답한다
 1. 처음 한 번만 하면 되고 키 발급 화면과 메모장이 열린다고 알린 뒤 setup을 실행한다
-2. 열린 화면에서 Warcraft Logs에 로그인하고 새 클라이언트(Create Client)를 만들게 한다. 이름은 아무거나, Redirect URL은 http://localhost, Public Client는 켜지 않는다
-3. 나온 Client ID와 Client Secret을 메모장의 = 뒤에 붙여넣고 저장한 뒤 "저장했어"라고 말하게 한다. Secret은 다시 볼 수 없을 수 있으니 저장할 때까지 창을 닫지 않게 한다
+2. 열린 화면에서 Warcraft Logs에 로그인하고 새 클라이언트(Create Client)를 만들게 한다. 이름은 '로그 분석용'처럼 알아볼 수 있게(알아보기 힘들면 WCL이 키를 취소할 수 있음), Redirect URL은 http://localhost, Public Client는 켜지 않고 Create를 누른다. 화면 그림은 https://github.com/rireya/wow-log-kit#readme 의 4번에 있다
+3. 아래 초록색 칸에 나온 Client ID와 Client Secret을 메모장의 = 뒤에 붙여넣고 저장한 뒤 "저장했어"라고 말하게 한다. Secret은 다시 볼 수 없으니 저장할 때까지 창을 닫지 않게 한다
 4. 저장했다고 하면 start를 다시 실행한다
 키를 채팅에 붙여넣게 하지 않는다. 붙여넣었으면 그 키를 지우고 새로 만들게 한다. 화면이 설명과 다르면 무엇이 보이는지 묻고, 막히면 한 동작씩 나눠 말한다"""
 
@@ -960,7 +1001,7 @@ def finish(a):
         note(DONE, **{cmd: {**_did[-1], "at": time.time()}})
     if recall(METER).get("stuck") == cmd and not _spent:
         note(METER, stuck=None)
-    if a.cmd in ("setup", "me", "forget", "wait", "query", "update"):
+    if a.cmd in ("setup", "me", "forget", "wait", "query", "update", "open"):
         return
     if _late:
         print(f"\n주의: 한도가 막혀 {day(min(_late) * 1000)}까지 받아 둔 로그로 답함. 그 뒤에 올라온 전투는 빠져 있다고 한 줄로 밝힐 것")
@@ -1023,7 +1064,7 @@ def cmd_wait(a):
 def cmd_check(a):
     r = wcl("{%s}" % LIMITS, meter=False)["rateLimitData"]
     print("로그인 됨")
-    print(f"이번 시간 사용 {r['pointsSpentThisHour']:.0f}/{r['limitPerHour']} · 순위 조회 {r['databasePointsSpentThisHour']:.0f}/{r['databaseLimitPerHour']} · {r['pointsResetIn'] // 60}분 뒤 초기화")
+    print(f"이번 시간 사용 {r['pointsSpentThisHour']:.0f}/{r['limitPerHour']} · 순위 조회 {r['databasePointsSpentThisHour']:.0f}/{r['databaseLimitPerHour']} · {r['pointsResetIn'] // 60}분 뒤 초기화\n이 계정의 한도이고 WCL 구독 등급에 따라 다름. 등급을 바꾸면 도구가 알아서 맞추므로 고칠 것이 없음")
 
 
 def cmd_me(a):
@@ -1083,6 +1124,23 @@ def cmd_forget(a):
         raise Stop(f"{a.name}은(는) 등록되어 있지 않음. 등록한 캐릭터: " + (", ".join(map(called, chars)) or "없음"))
     keep_chars(left)
     print("등록에서 뺌. 남은 캐릭터: " + (", ".join(map(called, left)) or "없음"))
+
+
+def cmd_open(a):
+    """앱에서 화면이 안 열릴 때, 저장해 둔 화면을 평소 쓰는 브라우저로 연다. 화면 폴더 안의 파일만 연다."""
+    pages = sorted(glob.glob(os.path.join(MY, "view", "*.html")), key=os.path.getmtime, reverse=True)
+    want = os.path.basename((a.page or "").replace("\\", "/"))
+    path = next((x for x in pages if want in os.path.basename(x)), None)
+    if not path:
+        raise Stop("열 화면이 없음. 먼저 전투나 이번 주를 분석한다" if not pages else f"{want} 화면이 없음. 있는 것(최근 순): " + ", ".join(os.path.basename(x) for x in pages[:8]))
+    try:
+        if sys.platform == "win32":
+            os.startfile(path)
+        elif not webbrowser.open(pathlib.Path(path).resolve().as_uri()):
+            raise OSError("브라우저를 찾지 못함")
+    except OSError as e:
+        raise Stop(f"브라우저를 열지 못함({e}). {path} 파일을 더블클릭하라고 안내한다")
+    print(f"브라우저로 열었음: {os.path.basename(path)}. 창이 안 보이면 작업 표시줄의 브라우저를 눌러 보라고 안내한다")
 
 
 def cmd_recent(a):
@@ -1148,7 +1206,7 @@ def focus(pulls):
 
 
 def evening(code, cs):
-    """그날 전체를 화면에 넣을 자료. 전투 화면 아래에서 다른 트라이를 고를 때 쓴다."""
+    """그날 전체를 화면에 넣을 자료. 전투 화면의 전투 목록에서 다른 트라이를 고를 때 쓴다."""
     r, fs, names, cls, me, dead = whole(code, cs)
     bosses = collections.OrderedDict()
     for f in fs:
@@ -1160,7 +1218,7 @@ def evening(code, cs):
         b["focus"] = focus(b["pulls"])
     here = [n for i, n in me.items() if any(i in (f["friendlyPlayers"] or []) for f in fs)]
     return {"date": day(r["startTime"]), "code": code, "level": LEVEL.get(fs[0]["difficulty"], "") if len({k[1] for k in bosses}) == 1 else "", "me": here[0] if len(here) == 1 else None, "source": min(me) if me else None, "log": link(code, 1).split("?")[0],
-            "best": furthest(with_me(fs, r["masterData"]["actors"]))["id"], "made": [f["id"] for f in fs if os.path.exists(os.path.join(MY, "view", f"{code}-{f['id']}-전투.html"))], "bosses": list(bosses.values()),
+            "best": furthest(with_me(fs, r["masterData"]["actors"]))["id"], "bosses": list(bosses.values()),
             "names": {x["id"]: x["name"] for x in r["masterData"]["actors"]}, "cls": {x["name"]: cls.get(x["id"]) for x in r["masterData"]["actors"]}}
 
 
@@ -1471,7 +1529,7 @@ def crew(p, ds, me):
     """전투 하나를 공대 눈으로 볼 때 쓰는 자료."""
     f, t0 = p["f"], p["f"]["startTime"]
     return {"title": f"{nth(p)}", "boss": f"{f['name']} {LEVEL.get(f['difficulty'], '')}", "no": p["fight"], "n": nth(p), "result": "킬" if f["kill"] else f"{f['fightPercentage'] or 0:.0f}% 남음", "len": (f["endTime"] - t0) / 1000,
-            "cls": {w["name"]: w["class"] for w in p["who"].values()}, "people": len(p["who"]), "s": t0, "log": link(p["code"], p["fight"]), "source": me,
+            "cls": {w["name"]: w["class"] for w in p["who"].values()}, "people": len(p["who"]), "s": t0, "log": link(p["code"], p["fight"]), "source": me, "me": p["who"][me]["name"] if me in p["who"] else None,
             "deaths": [[(x["timestamp"] - t0) // 100 / 10, killed(p, x), x["targetID"] == me, x.get("killingAbilityGameID"), side(p["who"][x["targetID"]]), p["who"][x["targetID"]]["name"]] for x in ds]}
 
 
@@ -1504,7 +1562,7 @@ def death(code, fight, name, sec):
         with contextlib.redirect_stdout(buf):
             screen("fight", f"{p['code']}-{p['fight']}-전투", {**raid, **more}, f"▶ {nth(p)} 리플레이 보기" if "replay" in raid else f"{nth(p)} 화면으로 보기")
         print(buf.getvalue().rstrip())
-        listed(p["code"], p["fight"])
+        bundle(p["code"])
     if ds:
         print("먼저 죽은 5명:", ", ".join(f"{clock(x['timestamp'] - t0)} {'나' if x['targetID'] == me else p['who'][x['targetID']]['role']} {killed(p, x)}({x.get('killingAbilityGameID')})" for x in ds[:5]))
         worst = collections.Counter(killed(p, x) for x in ds).most_common(4)
@@ -1607,7 +1665,7 @@ def death(code, fight, name, sec):
         late = [(max(t for t, k in run if k == i and t < end), i) for i in rare if any(k == i and t < end for t, k in run) and one(i) not in {one(k) for k in auto}]
         print(fact(f"  내 사망 {clock(end - t0)}: 많이 맞은 것 " + ", ".join(f"{nm(i)} {man(v)}" for i, v in taken.most_common(4)) + f" · 받은 힐 남이 {man(healed[False])}, 스스로 {man(healed[True])}",
                    "  가끔 쓰는 기술을 마지막으로 쓴 때(쿨타임은 로그에 없음): " + ", ".join(f"{one(i)} {(end - t) / 1000:.0f}초 전" for t, i in sorted(late, reverse=True)[:6])))
-        show({"mine": {"rare": [[one(i), int((t - t0) // 1000), round((end - t) / 1000)] for t, i in sorted(late, reverse=True)[:6]], "main": big, "end": last, "order": n, "secs": rows, "peer": peer, "taken": [[one(i), v] for i, v in taken.most_common(6)], "heal": [healed[False], healed[True]],
+        show({"mine": {"rare": [[one(i), int((t - t0) // 1000), round((end - t) / 1000)] for t, i in sorted(late, reverse=True)[:6]], "main": big, "end": last, "order": n, "secs": rows, "peer": peer, "taken": [[one(i), v] for i, v in taken.most_common(6)], "all": sum_, "heal": [healed[False], healed[True]],
                        "cut": window(t0, max(0, end - t0 - sec * 1000), min(f["endTime"], end + 1000) - t0)}})
     return "\n".join(out)
 
@@ -1943,11 +2001,11 @@ def cmd_compare(a):
             cut(label.get(i, "?"), lambda x, i=i: x == i, f"&type=casts&ability={i}")
         cut("모든 기술", lambda x: x not in auto, "&type=casts")
         out = {"boss": f"{f['name']} {LEVEL[f['difficulty']]}" + (f" {pct:.0f}점" if pct is not None else ""), "no": p["fight"], "n": len(refs), "rows": data, "times": times, "lead": (first(best) or {}).get("name"),
-               "who": f"같은 네임드를 잡은 같은 전문화 {len(refs)}명, 템렙 {min(x.get('bracketData') or 0 for x, _ in refs)}~{max(x.get('bracketData') or 0 for x, _ in refs)} (나 {w['ilvl']:g})" + (f" · {clock(died)}에 죽기 전까지만" if died else "")}
+               "who": f"같은 네임드를 잡은 같은 전문화 {len(refs)}명, 템렙 {min(x.get('bracketData') or 0 for x, _ in refs)}~{max(x.get('bracketData') or 0 for x, _ in refs)} ({w['name']} {w['ilvl']:g})" + (f" · {clock(died)}에 죽기 전까지만" if died else "")}
         if getattr(a, "board", None):
-            screen("week", f"{name}-종합", {**a.board, "compare": out})
+            screen("week", f"{name}-종합", {"me": name, **a.board, "compare": out})
         else:
-            screen("compare", f"{p['code']}-{p['fight']}-비교", {"title": f"{nth(p)} 비교", "mark": nth(p), "meta": f"{clock(length)} · {'킬' if f['kill'] else '전멸'}", "foot": FOOT, **out})
+            screen("compare", f"{p['code']}-{p['fight']}-비교", {"me": w["name"], "title": f"{nth(p)} 비교", "mark": nth(p), "meta": f"{clock(length)} · {'킬' if f['kill'] else '전멸'}", "foot": FOOT, **out})
     def odd(x):
         """한 번도 안 썼거나, 특성이 모두와 다를 때 거의 안 쓴 기술. 고르지 않은 특성이나 없는 장신구일 수 있다."""
         r = _raw.get(x) or {}
@@ -2208,7 +2266,7 @@ def cmd_mechanic(a):
                    f"나는 {own['직접 맞은 횟수']}번 맞음(우리 한 사람 평균 {m['직접 맞은 횟수'] / len(p['who']):.1f}번)" if m["직접 맞은 횟수"] and myself is not None else "",
                    f"비교: {f['name']} {LEVEL.get(f['difficulty'], '')} {nth(p)}의 {clock(begin)}~{clock(length)}, 잡은 공대 {len(refs)}곳의 같은 시간대"))
         print(fact(f"{skills}: 우리 공대 전체와 잡은 공대 비교. 비슷한 것: " + (", ".join(f"{k} {m[k]}/{statistics.median(r[k] for r in refs):g}" for k in m if spread(m[k], [r[k] for r in refs]) == " ") or "없음")))
-        screen("compare", f"{p['code']}-{p['fight']}-기술", {"view": "raid", "mark": nth(p), "cls": {w["name"]: w["class"] for w in p["who"].values()}, "title": f"{nth(p)}, 잡은 공대와 비교", "skill": ', '.join(sorted({p['names'][i] for i in ids if i in p['names']})), "boss": f"{f['name']} {LEVEL.get(f['difficulty'], '')}",
+        screen("compare", f"{p['code']}-{p['fight']}-기술", {"me": p["who"][myself]["name"] if myself in p["who"] else None, "view": "raid", "mark": nth(p), "cls": {w["name"]: w["class"] for w in p["who"].values()}, "title": f"{nth(p)}, 잡은 공대와 비교", "skill": ', '.join(sorted({p['names'][i] for i in ids if i in p['names']})), "boss": f"{f['name']} {LEVEL.get(f['difficulty'], '')}",
                "no": p["fight"], "meta": f"{clock(begin)}~{clock(length)}", "n": len(refs), "rows": rows, "times": [], "each": [[side(p["who"][i]), p["who"][i]["name"], i == myself, each[i], f"{ours[0]}&source={i}{took}{ours[1]}"] for i in sorted(p["who"], key=lambda i: -each[i])], "who": f"같은 네임드를 잡은 공대 {len(refs)}곳의 같은 시간대({clock(begin)}~{clock(length)})입니다. 숫자는 모두 공대 전체를 더한 것입니다.",
                "foot": "잡은 공대는 빠른 킬 순위에서 고르게 골랐습니다. 맞은 뒤 이어지는 지속 피해는 맞은 횟수에 넣지 않았습니다."})
         print(COPY + "\n")
@@ -2735,7 +2793,58 @@ def cmd_study(a):
     print("\n".join(x for x in text.getvalue().split("\n") if x.startswith(VIEW)))
 
 
-def film(p, mid, me, ds=None, label=None):
+def moment(got, mid, say):
+    """리플레이를 멈춘 그 순간을 글로 돌려준다. say는 볼 사람이나 적의 이름이고, 없으면 공대 전체다. got은 moves가 만든 자료."""
+    now, units, foes, nm = mid / 1000, got["units"], got["foes"], got["names"]
+    last = lambda pts, t: next((x for x in reversed(pts) if x[0] <= t), None)
+    dead = lambda u, t: any(f <= t and not any(f + 3 < x[0] <= t for x in u["pts"]) for f in u["falls"])
+    there = lambda a, t: a["pts"][0][0] - .5 <= t <= a["pts"][-1][0] + 2.5
+    who = lambda u: u["name"] if u["me"] else u["job"]
+    aim = lambda u: next((x for x in reversed(u["aim"]) if now - 4 < x[0] <= now), None)
+    at = lambda t: clock(max(0, t) * 1000)
+    alive, up_ = [u for u in units if not dead(u, now)], [a for a in foes if there(a, now)]
+    down = sorted((max(f for f in u["falls"] if f <= now), who(u)) for u in units if dead(u, now))
+    out = [f"{at(now)}에 {len(units)}명 중 {len(alive)}명 생존(죽어 있는 사람: " + (", ".join(f"{at(t)} {n}" for t, n in down[-8:]) + (f" 등 {len(down)}명" if len(down) > 8 else "") or "없음") + "). 보스 체력: " + (", ".join(f"{a['name']} {last(a['pts'], now)[3]}%" for a in up_ if a["boss"] and last(a["pts"], now)) or "없음")
+           + ". 나와 있는 쫄: " + (", ".join(f"{n} {c}마리" for n, c in collections.Counter(a["name"] for a in up_ if not a["boss"]).items()) or "없음")]
+    blows = collections.defaultdict(list)
+    for a in foes:
+        for t, i, n, on in a.get("did", []):
+            if now - 10 <= t <= now + 3 and (n > 1 or nm[i] != "평타"):
+                blows[a["name"], nm[i]].append((t, n, on))
+    out.append("적이 맞힌 기술(10초 전~3초 뒤, 한 명만 맞은 평타는 뺌): " + ("; ".join(f"{k[1]}({k[0]}) " + ", ".join(f"{at(t)} {f'{n}명' if n > 1 else who(units[on])}" for t, n, on in v[:4]) + (f" 등 {len(v)}번" if len(v) > 4 else "") for k, v in sorted(blows.items(), key=lambda x: -max(y[1] for y in x[1]))[:8]) or "없음"))
+    u, a = next((u for u in units if u["name"] == say), None), next((a for a in up_ if a["name"] == say), None)
+    if say and not u and not a:
+        raise Stop(f"{at(now)}에 {say}은(는) 이 전투에 없음. 나와 있는 적: " + (", ".join(sorted({x['name'] for x in up_})) or "없음"))
+    if u:
+        p, near = last(u["pts"], now) or (u["pts"] or [None])[0], [x[3] for x in u["pts"] if now - 10 <= x[0] <= now]
+        piles = {}
+        for t, i, c in u["pile"]:
+            if t <= now:
+                piles[i] = c
+        out.append(f"== {u['name']} ({u['job']}) 기준")
+        out.append("이미 죽어 있음" if dead(u, now) else (f"체력 {p[3]}%" if p else "체력 기록 없음") + (f", 앞 10초 동안 {min(near)}~{max(near)}%" if near else "") + ". 중첩: " + (", ".join(f"{nm[i]} {c}중첩" for i, c in piles.items() if c > 1) or "없음"))
+        seen = [x for x in u["hits"] if now - 10 <= x[0] <= now + 3]
+        out.append("맞은 기술(최대 체력의 %, 흡수한 것도 넣음. 4%보다 약한 것은 뺌): " + (", ".join(f"{at(t)} {nm[i]} {v}%" for t, i, v in seen) or "없음"))
+        out.append("쓴 기술: " + (", ".join(f"{at(t)} {nm[i]}" for t, i in u["cast"] if now - 10 <= t <= now + 3) or "없음"))
+        to = aim(u)
+        name = (units[to[1]]["name"] if u["job"] == "힐러" and to[1] >= 0 else to[2] if len(to) > 2 else None) if to else None
+        by = [x["name"] for x in up_ if (lambda s: s and units[s[3]] is u and now - s[0] < (8 if x["boss"] else 4))(next((s for s in reversed(x.get("did", [])) if s[0] <= now and nm[s[1]] == "평타" and s[2] == 1), None))]
+        heals = sum(1 for x in alive if x["job"] == "힐러" and aim(x) and aim(x)[1] == units.index(u))
+        far = lambda b: round(((p[1] - b[1]) ** 2 + (p[2] - b[2]) ** 2) ** .5 / 10)
+        out.append(f"타겟: {name or '없음'}. 이 사람을 때리던 적: " + (", ".join(f"{k} {c}마리" if c > 1 else k for k, c in collections.Counter(by).items()) or "없음") + f". 힐 타겟으로 잡은 힐러 {heals}명")
+        if p:
+            gap = [(b["name"], far(last(b["pts"], now))) for b in up_ if b["boss"] and last(b["pts"], now)] + sorted(((x["job"], far(last(x["pts"], now))) for x in alive if x is not u and x["job"] in ("힐러", "탱커") and last(x["pts"], now)), key=lambda x: x[1])[:3]
+            out.append("거리(야드): " + ", ".join(f"{k} {v}" for k, v in gap))
+        fell = next((f for f in u["falls"] if f > now), None)
+        if fell:
+            out.append(f"이 사람은 {at(fell)}에 죽음({fell - now:.0f}초 뒤)")
+    elif a:
+        on = collections.Counter(who(x) for x in alive if x["job"] != "힐러" and aim(x) and (aim(x) + [None])[2] == say)
+        out.append(f"== {say} 기준\n타겟으로 잡은 사람: " + (", ".join(f"{k} {c}명" for k, c in on.items()) or "없음") + "\n맞힌 기술: " + (", ".join(f"{at(t)} {nm[i]} {f'{n}명' if n > 1 else who(units[o])}" for t, i, n, o in a.get("did", []) if now - 10 <= t <= now + 3)[:600] or "없음"))
+    return "\n".join(out)
+
+
+def film(p, mid, me, ds=None, label=None, say=None, ask=False):
     """전투 전체의 리플레이 화면을 만들고, mid(ms)부터 보여준다."""
     f, t0 = p["f"], p["f"]["startTime"]
     if ds is None:
@@ -2748,6 +2857,8 @@ def film(p, mid, me, ds=None, label=None):
     near = [x for x in ds if mid - 20000 <= x["timestamp"] - t0 <= mid + 15000]
     print(f"{title(p)}\n전투 전체의 움직임을 화면으로 만들었음. {clock(mid)} 앞뒤에 죽은 사람: " + (", ".join(f"{clock(x['timestamp'] - t0)} {'나' if x['targetID'] == me else side(p['who'][x['targetID']])} {killed(p, x)}" for x in near) or "없음"))
     work = targets(p, ds, me, aim)
+    if ask:
+        print(moment(got, mid, p["who"][me]["name"] if say in ("나", "내") and me in p["who"] else None if say in (None, "공대") else say))
     print(at_work(work, mid))
     screen("fight", f"{p['code']}-{p['fight']}-재생-{clock(mid).replace(':', '분')}초", {**crew(p, ds, me), **({"n": "잡은 공대"} if label else {}), "replay": got, "aim": work, "from": mid / 1000}, label or f"{nth(p)} {clock(mid)}부터 재생")
     did(f"{f['name']} {nth(p)} {clock(mid)}부터 리플레이", p["code"], head(p["code"])["startTime"], None)
@@ -2766,7 +2877,7 @@ def cmd_replay(a):
             raise Stop("시각은 4:30처럼 적으세요")
         if mid > f["endTime"] - t0:
             raise Stop(f"이 전투는 {clock(f['endTime'] - t0)}에 끝나서 그 시각은 볼 수 없음")
-    film(p, mid, me, ds)
+    film(p, mid, me, ds, say=a.who, ask=bool(a.at))
 
 
 def cmd_query(a):
@@ -2796,6 +2907,7 @@ def main():
     add("setup", cmd_setup)
     add("check", cmd_check)
     add("wait", cmd_wait)
+    add("open", cmd_open).add_argument("page", nargs="?", help="화면 파일 이름. 적지 않으면 마지막에 만든 것")
     s = add("me", cmd_me)
     s.add_argument("pairs", nargs="+", help="<캐릭터> <서버>를 이어 적는다")
     add("forget", cmd_forget).add_argument("name")
@@ -2827,6 +2939,7 @@ def main():
     s.add_argument("fight")
     s.add_argument("--char")
     s.add_argument("--at", help="볼 전투 시각. 예: 4:30. 적지 않으면 첫 사망")
+    s.add_argument("--who", help="누구 기준으로 볼지. 캐릭터나 적의 이름, 또는 공대")
     s = add("study", cmd_study)
     s.add_argument("boss", help="네임드 이름. 난이도를 안 적으면 신화. 예: 울라텍, \"영웅 울라텍\"")
     s.add_argument("--log", help="우리 로그. 적으면 우리가 가장 멀리 간 곳부터 보여주고 우리 생존기도 나란히 놓는다")
