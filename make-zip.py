@@ -10,6 +10,8 @@ import hashlib, io, os, sys, urllib.request, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FILES = {"guide.md": "CLAUDE.md", "시작하기.txt": "시작하기.txt", "tools/wow.py": "tools/wow.py", ".claude/settings.json": ".claude/settings.json"}
+# 윈도우의 "압축 풀기"는 압축 파일 이름(wow-log)으로 폴더를 하나 더 만든다. 안쪽 이름이 같으면 어느 것을 열지 헷갈린다
+FOLDER = "와우로그분석"
 PYTHON = "https://api.nuget.org/v3-flatcontainer/python/3.13.17/python.3.13.17.nupkg"
 SHA256 = "dce409744b088f94c6e37ba41f8100c384c27e029e843237364c602d30d475e5"
 TOP = {"python.exe", "python313.dll", "python3.dll", "vcruntime140.dll", "vcruntime140_1.dll", "LICENSE.txt"}
@@ -57,7 +59,7 @@ if __name__ == "__main__":
         sys.exit(__doc__)
     with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         for name, data in files():
-            z.writestr("wow-log/" + name, data)
+            z.writestr(FOLDER + "/" + name, data)
         for name, data in python():
-            z.writestr("wow-log/tools/python/" + name, data)
+            z.writestr(FOLDER + "/tools/python/" + name, data)
     print(sys.argv[1])
