@@ -742,7 +742,7 @@ def tried(fs):
 
 
 SETUP = """다음: 아래대로 한 단계씩 안내한다. 이미 물은 질문이 있으면 기억해 두었다가 준비가 끝나는 즉시 답한다
-1. "처음 한 번만 하면 돼요. 키 발급 화면과 메모장을 열게요"라고 말하고 setup을 실행한다
+1. 처음 한 번만 하면 되고 키 발급 화면과 메모장이 열린다고 알린 뒤 setup을 실행한다
 2. 열린 화면에서 Warcraft Logs에 로그인하고 새 클라이언트(Create Client)를 만들게 한다. 이름은 아무거나, Redirect URL은 http://localhost, Public Client는 켜지 않는다
 3. 나온 Client ID와 Client Secret을 메모장의 = 뒤에 붙여넣고 저장한 뒤 "저장했어"라고 말하게 한다. Secret은 다시 볼 수 없을 수 있으니 저장할 때까지 창을 닫지 않게 한다
 4. 저장했다고 하면 start를 다시 실행한다
@@ -1041,7 +1041,7 @@ def cmd_me(a):
         if not s["has_more_pages"]:
             break
         page += 1
-    chars, done = saved(), []
+    chars, done, odd = saved(), [], []
     for name, server in zip(a.pairs[::2], a.pairs[1::2]):
         want = server.replace(" ", "").lower()
         slug = next((x["slug"] for x in rows if want in (x["name"].replace(" ", "").lower(), x["slug"].lower())), None)
@@ -1057,10 +1057,14 @@ def cmd_me(a):
         chars = [x for x in chars if (x["name"], x.get("server")) != (new["name"], slug)] + [new]
         done.append(new)
         last = c["recentReports"]["data"]
-        print(f"등록함: {called(new)}", f"· 가장 최근 로그 {day(last[0]['startTime'])}" if last else "· 공개 로그 없음. 이름이 맞는지 확인할 것")
+        print(f"등록함: {called(new)}", f"· 가장 최근 로그 {day(last[0]['startTime'])}" if last else "· 공개 로그 없음")
+        if not last or time.time() - last[0]["startTime"] / 1000 > 60 * 86400:      # 이름을 틀리면 같은 서버의 다른 사람이 등록된다
+            odd.append(f"{new['name']}({new['class'] or '직업 모름'}, " + (f"마지막 로그 {day(last[0]['startTime'])[:10]})" if last else "공개 로그 없음)"))
     if not done:
         raise Stop("등록한 캐릭터가 없음")
     keep_chars(chars)
+    if odd:
+        print(f"확인할 것: 두 달 안에 올라온 로그가 없어 이름을 잘못 적었을 수 있음. 답의 첫 줄에서 \"{', '.join(odd)}, 이 캐릭터가 맞나요?\"라고 묻는다. 아니라고 하면 맞는 이름으로 me를 실행하고, 잘못 넣은 이름은 forget <이름>으로 뺀다")
     a.renewed = True      # 새 버전은 방금 start가 확인했다
     cmd_start(a)
 
@@ -1412,7 +1416,7 @@ def cmd_week(a):
     f = next(x for x in all_ if x["id"] == fight)
     same = [x["id"] for x in all_ if (x["name"], x["difficulty"]) == (f["name"], f["difficulty"])]
     mark = f"{f['name']} {LEVEL.get(f['difficulty'], '')} " + (f"{same.index(fight) + 1}트" if len(same) > 1 else "").strip()
-    print(fact(f"{c['name']} · {role} · {date(start)}부터 한 주" + ("" if start == this else f". 이번 주({date(this)}부터)는 공개된 레이드 로그가 없어 그 전 주를 봄. 답의 첫 줄에 밝힐 것"),
+    print(fact(f"{c['name']} · {role} · {date(start)}부터 한 주" + ("" if start == this else f". 이번 주({date(this)}부터)는 공개된 레이드 로그가 없어 마지막으로 레이드한 주를 봄. 답의 첫 줄에 밝힐 것"),
                len(cs) > 1 and f"캐릭터 {len(cs)}개 중 그 주에 레이드한 것은 {c['name']}뿐. 답의 첫 줄에 이름을 쓸 것", other and f"다른 역할로 잡은 {other}번은 점수에서 뺌", *rest))
     print(proof(*[f"{go(b['name'], b['url'])}: {b['res']}" + (f", {word} **{b['score']}점**" if b["score"] is not None else "") + (f"(지난주 {b['last']}점)" if b["last"] is not None and b["score"] is not None else "") for b in board]))
     print(fact(f"아래 비교는 {mark}. {'가장 높은 난이도에서 점수가 가장 낮은 킬이라' if low else '점수가 아직 없는 킬이라' if killed else '킬이 없어 가장 오래 간 전투라'} 골랐고, 다른 네임드는 점수만 봤음"))

@@ -1,10 +1,10 @@
 {
- "version": "2026.12.30-9",
- "news": "캐릭터를 등록할 때 나던 오류를 고쳤어요. 답과 화면이 같은 목표를 가리키고, 쫄 평타로 죽은 것과 공생기 배정 초안이 나와요",
+ "version": "2026.12.30-10",
+ "news": "캐릭터 이름을 잘못 적으면 맞는지 먼저 물어봐요",
  "files": {
   "CLAUDE.md": "b22823fcf16d44cf9934fc7ad39f9ec5e5d2c168a67865565758c3d8e720a6b2",
   "시작하기.txt": "81dd069025467aa94af0c6b8f91a97b3262fa1cc9d08acc58066ed4a4acf50a5",
-  "tools/wow.py": "2715318abb7129f43997a408baef158adf496f04debb6a0f36e92d147ad2d30c",
+  "tools/wow.py": "09b95c124e70a0af65f2ac1d91ca0c353fdf2fd85db6834023d8548fc8e4b4f8",
   "tools/view.html": "f02175070534a2389da563cc0d85c87eeaf30ca9575b1cf35037ae85f94f5f05",
   "tools/help.md": "5e9652c0a93452a923323e5f621349677a2bb7ff18f3f97faabbd7050eca3f77",
   ".claude/agents/deep.md": "c07cbba44dc8b8f387137b6f377739bd1efd57a68d03199a35b94ec8f33602f2"
