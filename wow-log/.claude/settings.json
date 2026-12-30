@@ -1,0 +1,48 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(tools/python/python.exe tools/wow.py *)",
+      "Bash(./tools/python/python.exe tools/wow.py *)",
+      "Bash(python tools/wow.py *)",
+      "Bash(py tools/wow.py *)",
+      "Bash(py -3 tools/wow.py *)",
+      "Bash(python3 tools/wow.py *)",
+      "Bash(python --version)",
+      "Bash(py --version)",
+      "Bash(py -3 --version)",
+      "Bash(python3 --version)",
+      "Bash(winget install --id Python.Python.3.13 --exact --accept-package-agreements --accept-source-agreements)",
+      "PowerShell(tools/python/python.exe tools/wow.py *)",
+      "PowerShell(./tools/python/python.exe tools/wow.py *)",
+      "PowerShell(python tools/wow.py *)",
+      "PowerShell(py tools/wow.py *)",
+      "PowerShell(py -3 tools/wow.py *)",
+      "PowerShell(python3 tools/wow.py *)",
+      "PowerShell(python --version)",
+      "PowerShell(py --version)",
+      "PowerShell(py -3 --version)",
+      "PowerShell(python3 --version)",
+      "PowerShell(winget install --id Python.Python.3.13 --exact --accept-package-agreements --accept-source-agreements)",
+      "PowerShell(.\\tools\\python\\python.exe tools\\wow.py *)",
+      "Edit(/my/records/**)",
+      "Edit(/my/*.graphql)",
+      "WebSearch",
+      "WebFetch(domain:www.wowhead.com)",
+      "WebFetch(domain:wowhead.com)",
+      "WebFetch(domain:www.icy-veins.com)",
+      "WebFetch(domain:icy-veins.com)",
+      "WebFetch(domain:www.method.gg)",
+      "WebFetch(domain:method.gg)",
+      "WebFetch(domain:www.archon.gg)",
+      "WebFetch(domain:archon.gg)",
+      "WebFetch(domain:www.inven.co.kr)",
+      "WebFetch(domain:inven.co.kr)",
+      "WebFetch(domain:worldofwarcraft.blizzard.com)"
+    ],
+    "deny": [
+      "Read(./my/key.txt)",
+      "Read(./my/token.json)",
+      "Read(./my/cache/**)"
+    ]
+  }
+}

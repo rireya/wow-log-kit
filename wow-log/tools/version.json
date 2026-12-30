@@ -1,0 +1,9 @@
+{
+ "version": "2026.12.30",
+ "news": "첫 버전",
+ "files": {
+  "CLAUDE.md": "fe89fe0f3ab9ddbf095922b5cf6129bfa165837eecac5fd274c05d655ca14d50",
+  "시작하기.txt": "b393ffc06262dba4abf06b8575da5896e28f6787f0e1f62b6d5ae66040828fd3",
+  "tools/wow.py": "018dae5d909124fb8d5e8dcd6de7946a0a4f194556a97127c543a941dd48e342"
+ }
+}

@@ -1,0 +1,20 @@
+# main에 올리면 지인이 받는 압축 파일을 만들어 릴리스에 올린다. 받는 주소는 늘 같다.
+name: 압축 파일 만들기
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 make-zip.py wow-log.zip
+          v=$(python3 -c "import json; print(json.load(open('version.json'))['version'])")
+          news=$(python3 -c "import json; print(json.load(open('version.json'))['news'])")
+          gh release view "v$v" >/dev/null 2>&1 && gh release upload "v$v" wow-log.zip --clobber || gh release create "v$v" wow-log.zip --title "v$v" --notes "$news" --latest
+        env:
+          GH_TOKEN: ${{ github.token }}
